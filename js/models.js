@@ -66,6 +66,7 @@ export function makeLance(accent = 0x38e8ff) {
   }
   const nose = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.06, 1.2), trim);
   nose.position.set(0, 0.3, -1.2); g.add(nose);
+  g.userData.paint = (h, t) => { hull.color.set(h); wingMat.color.set(h).multiplyScalar(0.92); trim.color.set(t); acc.color.set(t); };
   return g;
 }
 
@@ -149,6 +150,57 @@ export function makeAsteroid(r = 3, seed = Math.random()) {
   }
   geo.computeVertexNormals();
   return new THREE.Mesh(geo, rockMats[Math.floor(seed * 3) % 3]);
+}
+
+// Colosse : gros bombardier blindé
+export function makeColosse() {
+  const g = new THREE.Group();
+  const mat = crystal(0x4a1060, 0xa02aff, 0.4), hot = crystal(0xff50c0, 0xff60d0, 0.9);
+  const body = new THREE.Mesh(new THREE.DodecahedronGeometry(2.2, 0), mat); body.scale.set(1.3, 0.8, 1.6); g.add(body);
+  for (const s of [-1, 1]) {
+    const arm = new THREE.Mesh(new THREE.OctahedronGeometry(1, 0), mat); arm.scale.set(1, 1, 3.6); arm.position.set(3.4 * s, -0.3, 0.8); arm.rotation.y = -0.25 * s; g.add(arm);
+    const tip = new THREE.Mesh(new THREE.OctahedronGeometry(0.6, 0), hot); tip.position.set(3 * s, -0.3, 3.4); g.add(tip);
+  }
+  const eye = new THREE.Mesh(new THREE.OctahedronGeometry(0.9, 0), hot); eye.position.z = 3; g.add(eye);
+  g.add(glowSprite(0xc04aff, 7, 0.5));
+  return g;
+}
+
+// Tourelle cristalline, fixée sur un rocher
+export function makeTurret() {
+  const g = new THREE.Group();
+  const rock = makeAsteroid(2.6); rock.position.z = -2; g.add(rock);
+  const gun = new THREE.Mesh(new THREE.OctahedronGeometry(1, 0), crystal(0xe040a0, 0xff4fb0, 0.8)); gun.scale.set(0.8, 0.8, 2.6); gun.position.z = 1.4; g.add(gun);
+  g.add(glowSprite(0xff4fd8, 4, 0.7));
+  return g;
+}
+
+// Brouilleur / nœud de la ruche : grande structure à détruire
+export function makeNode() {
+  const g = new THREE.Group();
+  const spire = new THREE.Mesh(new THREE.OctahedronGeometry(1, 0), crystal(0x7a1a9a, 0xb040ff, 0.6)); spire.scale.set(3, 11, 3); g.add(spire);
+  const rings = new THREE.Group();
+  for (let i = 0; i < 3; i++) { const r = new THREE.Mesh(new THREE.TorusGeometry(5.5 - Math.abs(i - 1) * 1.4, 0.35, 4, 16), crystal(0x3a0a3a, 0xff40d0, 0.8)); r.rotation.x = Math.PI / 2; r.position.y = (i - 1) * 4.5; rings.add(r); }
+  g.add(rings);
+  const glow = glowSprite(0xff3fd8, 20, 0.5); g.add(glow);
+  g.userData.spin = rings; g.userData.glow = glow;
+  return g;
+}
+
+// Drone d'entraînement (allié, orange)
+export function makeDrone() {
+  const g = new THREE.Group();
+  g.add(new THREE.Mesh(new THREE.BoxGeometry(1.6, 1.6, 1.6), std(0xff9a3c, 0xff7a1a, 0.5)));
+  const ring = new THREE.Mesh(new THREE.TorusGeometry(2, 0.18, 4, 18), glowMat(0xffe0a0)); g.add(ring);
+  g.add(glowSprite(0xffb050, 4.5, 0.5));
+  return g;
+}
+
+export function makeRing(r = 9) {
+  const g = new THREE.Group();
+  const t = new THREE.Mesh(new THREE.TorusGeometry(r, 0.45, 6, 28), new THREE.MeshBasicMaterial({ color: 0x38e8ff, fog: false })); g.add(t);
+  const gl = glowSprite(0x38e8ff, r * 3.2, 0.18); g.add(gl);
+  return g;
 }
 
 // ---------- Alliés ----------
@@ -271,6 +323,23 @@ export function makeReine() {
   return { group, parts, ring, name: 'Reine-Prisme' };
 }
 
+// Le Spectre : chasseur d'élite de la Nuée, duel en vol libre
+export function makeSpectre() {
+  const group = new THREE.Group();
+  const hull = crystal(0x1a0a2a, 0x6a20ff, 0.4);
+  const body = new THREE.Mesh(new THREE.OctahedronGeometry(1, 0), hull); body.scale.set(1.8, 1.2, 6.5); group.add(body);
+  const wm = new THREE.MeshStandardMaterial({ color: 0x3a0a5a, emissive: 0xff2fd0, emissiveIntensity: 0.4, flatShading: true, side: THREE.DoubleSide });
+  for (const s of [-1, 1]) { group.add(tri([[0, 0.2, 3], [9 * s, 2.4, -5], [1 * s, 0, -4]], wm)); group.add(tri([[0, -0.2, 2], [7 * s, -3, -4.5], [1 * s, 0, -4]], wm)); }
+  const core = new THREE.Group();
+  core.add(new THREE.Mesh(new THREE.IcosahedronGeometry(1.5, 0), crystal(0xff60e0, 0xff80f0, 1)));
+  core.add(glowSprite(0xff9af0, 7));
+  const shield = new THREE.Mesh(new THREE.IcosahedronGeometry(3.2, 1), new THREE.MeshBasicMaterial({ color: 0xff40d0, wireframe: true, transparent: true, opacity: 0.35 })); core.add(shield);
+  core.position.set(0, 0.6, 0); group.add(core);
+  const parts = [{ mesh: core, hp: 85, r: 3.4, core: true, shield }];
+  for (const s of [-1, 1]) { const p = crystalPylon(3.6); p.position.set(5.5 * s, 1, -2.5); group.add(p); parts.push({ mesh: p, hp: 24, r: 2.8 }); }
+  return { group, parts, name: 'Le Spectre' };
+}
+
 // ---------- Décor ----------
 export function makeArch() {
   const g = new THREE.Group();
@@ -299,6 +368,16 @@ export function makeVigilant() {
   for (let i = 0; i < 8; i++) {
     const l = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.2, 2), glowMat(0x38e8ff)); l.position.set(0, 2.95, -28 + i * 8); g.add(l);
   }
+  // détails de coque : hublots, nervures, hangars et réacteurs
+  const win = glowMat(0xffe2a0), cy = glowMat(0x38e8ff), plate = std(0x8d949f);
+  for (const s of [-1, 1]) {
+    for (let i = 0; i < 22; i++) if (i % 5 !== 4) { const w = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.35, 1.1), win); w.position.set(7.02 * s, 1.2 - (i % 2) * 1.6, -32 + i * 3); g.add(w); }
+    for (let i = 0; i < 6; i++) { const r = new THREE.Mesh(new THREE.BoxGeometry(1, 5.8, 1.6), i % 2 ? dark : plate); r.position.set(7 * s, 0, -30 + i * 12); g.add(r); }
+    const bay = new THREE.Mesh(new THREE.BoxGeometry(0.3, 2.4, 12), cy); bay.position.set(7.1 * s, -0.9, -6); g.add(bay);
+    const pod = new THREE.Mesh(new THREE.CylinderGeometry(2.2, 2.8, 20, 8), plate); pod.rotation.x = Math.PI / 2; pod.position.set(8.5 * s, -1.5, 26); g.add(pod);
+  }
+  for (let i = 0; i < 7; i++) { const b = new THREE.Mesh(new THREE.BoxGeometry(9, 0.5, 3.5), i % 2 ? dark : plate); b.position.set(0, -2.7, -28 + i * 9); g.add(b); }
+  const tw = new THREE.Mesh(new THREE.BoxGeometry(4.2, 0.9, 7), win); tw.position.set(4, 8.6, 11); g.add(tw);
   for (const s of [-1, 1]) { const e = glowSprite(0x6ab0ff, 12); e.position.set(4 * s, 0, 36); g.add(e); }
   return g;
 }

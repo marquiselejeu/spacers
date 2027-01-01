@@ -6,7 +6,7 @@
 <title>Spacers · Escadrille Comète</title>
 <link rel="icon" href="assets/screens/icone.jpg">
 <link rel="apple-touch-icon" href="assets/screens/icone.jpg">
-<meta name="claude:search" content="Spacers est un jeu de tir spatial en 3D dans le navigateur : on pilote un chasseur dans un couloir d'astéroïdes et de cristaux, avec trois ailiers pilotés par l'ordinateur qui parlent à la radio. Une commandante briefe chaque mission, puis on affronte des vagues d'ennemis et un boss. Style low poly néon bleu nuit, cyan et magenta, jouable au clavier, à la souris ou au doigt sur téléphone. Genre rail shooter, shoot them up.">
+<meta name="claude:search" content="Spacers est un jeu de tir spatial en 3D dans le navigateur : on pilote librement un chasseur entre astéroïdes et cristaux, avec trois ailiers pilotés par l'ordinateur qui parlent à la radio. Une commandante briefe chaque mission, puis on affronte des vagues d'ennemis et un boss. Style low poly néon bleu nuit, cyan et magenta, jouable au clavier, à la souris ou au doigt sur téléphone. Campagne de cinq missions, entraînement, patrouille sans fin et atelier pour améliorer son vaisseau. Genre combat spatial, shoot them up.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;700&family=Exo+2:wght@400;600;800&display=swap" rel="stylesheet">
 <style>
@@ -21,25 +21,38 @@ button:focus-visible{outline:3px solid #fff;outline-offset:3px}
 button.ghost{background:transparent;color:var(--ink);box-shadow:inset 0 0 0 2px rgba(143,211,255,.45)}
 .screen{position:fixed;inset:0;display:none;z-index:20;padding:max(16px,env(safe-area-inset-top)) max(16px,env(safe-area-inset-right)) max(16px,env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left));overflow-y:auto;touch-action:pan-y}
 .screen.show{display:flex}
-/* --- titre --- */
-#title{flex-direction:column;justify-content:flex-end;align-items:flex-start;background:linear-gradient(0deg,rgba(5,10,24,.92) 0%,rgba(5,10,24,.35) 45%,transparent 70%)}
-#title.has-art{background:linear-gradient(0deg,rgba(5,10,24,.95) 0%,rgba(5,10,24,.2) 50%),var(--art) center/cover}
+/* --- titre et menu --- */
+#title{flex-direction:column;justify-content:flex-end;align-items:center;text-align:center;cursor:pointer;background:linear-gradient(0deg,rgba(5,10,24,.92) 0%,rgba(5,10,24,.35) 45%,transparent 70%)}
+#title.has-art{background:linear-gradient(0deg,rgba(5,10,24,.95) 0%,rgba(5,10,24,.15) 55%),var(--art) center/cover}
 .logo{font-size:clamp(52px,13vw,132px);font-weight:700;letter-spacing:.02em;background:linear-gradient(180deg,#fff 10%,#8fe9ff 55%,#2aa8d8 100%);-webkit-background-clip:text;background-clip:text;color:transparent;filter:drop-shadow(0 0 18px rgba(56,232,255,.45))}
-.sub{font:600 clamp(17px,3.2vw,24px) "Exo 2";color:#ffd0f4;margin:6px 0 22px}
+#title .logo{margin-bottom:auto}
+.sub{font:600 clamp(16px,3vw,22px) "Exo 2";color:#ffd0f4;margin:4px 0 14px}
+#bStart{background:none;color:#fff;font-size:clamp(19px,3.4vw,28px);letter-spacing:.02em;text-shadow:0 0 16px var(--cy);animation:breathe 1.5s ease-in-out infinite alternate;margin-bottom:3vh}
+@keyframes breathe{from{opacity:.55}to{opacity:1}}
 .row{display:flex;gap:12px;flex-wrap:wrap;align-items:center}
 .hint{margin-top:18px;color:var(--dim);font-size:14px;max-width:560px}
 .hint b{color:var(--ink)}
+#menu{flex-direction:column;align-items:flex-start;background:linear-gradient(90deg,rgba(5,10,24,.94) 0%,rgba(5,10,24,.72) 42%,transparent 78%)}
+#menu .in{margin:auto 0;width:min(520px,100%);padding-left:clamp(0px,3vw,48px);display:flex;flex-direction:column;gap:clamp(8px,1.8vh,14px)}
+#menu .logo.img img{width:min(330px,60vw,70vh)}
+.menu{display:grid;grid-template-columns:1fr 1fr;gap:clamp(7px,1.5vh,11px)}
+.menu button{display:flex;flex-direction:column;align-items:flex-start;gap:1px;text-align:left;background:rgba(20,40,80,.72);color:var(--ink);box-shadow:inset 0 0 0 2px rgba(143,211,255,.28);padding:clamp(7px,1.6vh,13px) 16px;font-size:clamp(17px,2.4vw,21px)}
+.menu button small{font:600 13px "Exo 2";color:var(--dim)}
+.menu button.main{grid-column:1/-1;background:var(--cy);color:#041018;box-shadow:0 0 26px rgba(56,232,255,.35);font-size:clamp(21px,3vw,28px)}
+.menu button.main small{color:#0b3a4a;font-size:14px}
+.menu button:not(.main):hover{box-shadow:inset 0 0 0 2px var(--cy)}
+.badge{color:#ff9af0!important}
 /* --- sélection --- */
 #select{flex-direction:column;align-items:center;background:rgba(5,10,24,.78);gap:18px}
 #select>:first-child{margin-top:auto}#select>:last-child{margin-bottom:auto}
-.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;width:min(1040px,100%)}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px;width:min(1120px,100%)}
 .card{background:linear-gradient(160deg,rgba(25,45,90,.9),rgba(40,10,60,.9));border:2px solid rgba(143,211,255,.25);border-radius:14px;padding:18px;text-align:left;color:var(--ink);display:flex;flex-direction:column;gap:6px;min-height:150px}
 .card h3{font-size:24px}.card .num{color:var(--cy);font:700 14px "Chakra Petch"}
 .card .pl{color:var(--dim);font-size:14px}.card .best{margin-top:auto;color:#ffd0f4;font-weight:600}
 .card[disabled]{opacity:.4;cursor:not-allowed;filter:grayscale(.6)}
 .card:not([disabled]):hover{border-color:var(--cy)}
 /* --- briefing --- */
-#briefing{background:radial-gradient(ellipse at 20% 30%,rgba(40,90,160,.5),transparent 60%),rgba(4,8,20,.9)}
+#briefing{background:linear-gradient(90deg,rgba(4,8,20,.95) 35%,rgba(4,8,20,.5))}
 #briefing.has-art{background:linear-gradient(90deg,rgba(4,8,20,.96) 35%,rgba(4,8,20,.55)),var(--art) center/cover}
 .brief{display:grid;grid-template-columns:minmax(0,220px) minmax(0,1fr);gap:28px;width:min(1040px,100%);align-items:start;margin:auto}
 .brief .who img{width:100%;border-radius:14px;border:3px solid var(--cy);box-shadow:0 0 30px rgba(56,232,255,.35);image-rendering:auto}
@@ -53,6 +66,7 @@ button.ghost{background:transparent;color:var(--ink);box-shadow:inset 0 0 0 2px 
 .squad{display:flex;gap:10px;margin:8px 0 18px;flex-wrap:wrap}
 .squad div{display:flex;align-items:center;gap:8px;background:rgba(255,255,255,.06);border-radius:10px;padding:5px 10px 5px 5px;font-size:14px}
 .squad img{width:40px;height:40px;border-radius:8px}
+#dBtns,#help .panel>.row,.brief .row{position:sticky;bottom:-2px;padding:8px 0 4px;z-index:2}#dBtns,#help .panel>.row{background:rgb(8,16,36)}.brief .row{background:linear-gradient(0deg,rgba(4,8,20,.95) 70%,transparent)}
 /* --- HUD --- */
 #hud{position:fixed;inset:0;pointer-events:none;z-index:10;display:none;font-family:"Chakra Petch",sans-serif}
 #hud.show{display:block}
@@ -62,6 +76,12 @@ button.ghost{background:transparent;color:var(--ink);box-shadow:inset 0 0 0 2px 
 #combo{color:var(--or);font-size:15px;font-weight:700;min-height:1.2em}
 .bar{height:12px;background:rgba(255,255,255,.12);border-radius:6px;overflow:hidden;border:1px solid rgba(143,211,255,.35)}
 .bar i{display:block;height:100%;width:100%;background:linear-gradient(90deg,#1aa8ff,var(--cy));transition:width .15s}
+#boost{height:7px;margin-top:4px;border-color:rgba(255,154,60,.4)}#boost i{background:linear-gradient(90deg,#ff6a1a,#ffc24a)}#boost.tired i{background:#8a5a3a}
+#goal{margin-top:5px;text-align:center;font-weight:700;font-size:clamp(14px,1.9vw,18px);color:#ffe9a0;text-shadow:0 0 8px #000,0 1px 3px #000;text-wrap:balance}
+#gems{color:#ff9af0;font-size:15px;font-weight:700}
+#radar{width:128px;height:128px;margin:6px 0 0 auto}
+#hud2d{position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:9;display:none}.playing #hud2d{display:block}
+.solo .wings{display:none}
 #shield.low i{background:linear-gradient(90deg,#ff2050,#ff7a50)}
 .lab{display:flex;justify-content:space-between;font-size:13px;color:var(--dim);margin:0 0 3px}
 .lab b{color:var(--ink)}
@@ -77,31 +97,17 @@ button.ghost{background:transparent;color:var(--ink);box-shadow:inset 0 0 0 2px 
 .cargo{display:none;margin-top:8px}.convoy .cargo{display:block}
 .cargo .cb{display:flex;gap:5px}.cargo .bar{flex:1;height:8px}.cargo .bar i{background:linear-gradient(90deg,#3ac86a,#9fffb0)}
 .cargo .dead{opacity:.35}
-.prog{position:absolute;top:max(10px,env(safe-area-inset-top));left:50%;transform:translateX(-50%);width:min(240px,24vw)}
+.prog{position:absolute;top:max(10px,env(safe-area-inset-top));left:50%;transform:translateX(-50%);width:min(430px,36vw)}
 .prog .bar{height:6px}.prog .bar i{background:linear-gradient(90deg,var(--mg),#ffb0f0)}
-#bossBar{position:absolute;top:calc(max(10px,env(safe-area-inset-top)) + 22px);left:50%;transform:translateX(-50%);width:min(520px,64vw,calc(100vw - 2 * min(270px,44vw) - 56px));display:none;text-align:center}
+#bossBar{position:absolute;top:calc(max(10px,env(safe-area-inset-top)) + 42px);left:50%;transform:translateX(-50%);width:min(520px,64vw,calc(100vw - 2 * min(270px,44vw) - 56px));display:none;text-align:center}
 #bossBar.show{display:block}
 #bossName{font-weight:700;color:#ffd0f4;font-size:15px;text-shadow:0 0 10px var(--mg)}
 #bossBar .bar{height:10px;border-color:rgba(255,79,216,.6)}#bossBar .bar i{background:linear-gradient(90deg,#b02aff,var(--mg))}
-#reticle{position:absolute;left:-22px;top:-22px;width:44px;height:44px;border:2px solid rgba(56,232,255,.85);border-radius:50%;box-shadow:0 0 10px rgba(56,232,255,.5)}
-#reticle::after{content:"";position:absolute;left:50%;top:50%;width:6px;height:6px;margin:-3px;background:var(--cy);border-radius:50%}
-#reticle.lock{border-color:#ff3060;transform-origin:center;box-shadow:0 0 14px rgba(255,48,96,.8)}
-#reticle.lock::after{background:#ff3060}
-#markers .mk{position:absolute;left:0;top:0}
-.mk b{position:absolute;left:-17px;top:-17px;width:34px;height:34px;border:3px solid #ff3060;transform:rotate(45deg);animation:pulse .5s infinite alternate}
-.mk span{position:absolute;left:24px;top:-10px;white-space:nowrap;font-size:13px;font-weight:700;color:#fff;background:#ff3060;padding:1px 6px;border-radius:4px}
-@keyframes pulse{to{transform:rotate(45deg) scale(1.25)}}
 #damage{position:fixed;inset:0;pointer-events:none;z-index:9;opacity:0;background:radial-gradient(ellipse at center,transparent 50%,rgba(255,30,60,.75))}
 #flash{position:fixed;inset:0;pointer-events:none;z-index:9;background:#fff;opacity:0}
 #flash.go{animation:fl .5s ease-out}
 @keyframes fl{from{opacity:.85}to{opacity:0}}
-/* flèches hors écran */
-.off{position:absolute;top:50%;transform:translateY(-50%);font-size:22px;font-weight:700;color:#fff;background:rgba(255,48,140,.75);padding:6px 12px;border-radius:10px;opacity:0;transition:opacity .2s;text-shadow:0 0 6px #000}
-.off.show{opacity:1;animation:nudge .6s infinite alternate}
-.touch .off{top:36%}
-#offL{left:max(8px,env(safe-area-inset-left))}#offR{right:max(8px,env(safe-area-inset-right))}
-@keyframes nudge{to{opacity:.55}}
-#warn{position:absolute;top:28%;left:0;right:0;text-align:center;font-size:clamp(20px,4vw,34px);font-weight:700;color:#fff;text-shadow:0 0 14px var(--mg);opacity:0;transition:opacity .25s}
+#warn{position:absolute;top:31%;left:0;right:0;text-align:center;font-size:clamp(20px,4vw,34px);font-weight:700;color:#fff;text-shadow:0 0 14px var(--mg);opacity:0;transition:opacity .25s}
 #warn.show{opacity:1}
 /* --- radio --- */
 #radio{position:fixed;z-index:12;left:50%;bottom:max(14px,env(safe-area-inset-bottom));transform:translate(-50%,140%);width:min(560px,calc(100vw - 24px));display:flex;gap:12px;align-items:center;background:rgba(6,14,32,.86);border:2px solid var(--rc,#38e8ff);border-radius:14px;padding:8px 12px 8px 8px;transition:transform .25s cubic-bezier(.2,.9,.3,1.2);pointer-events:none;box-shadow:0 0 22px rgba(0,0,0,.5)}
@@ -114,20 +120,22 @@ button.ghost{background:transparent;color:var(--ink);box-shadow:inset 0 0 0 2px 
 #radio .tx{font-size:16px;line-height:1.3;min-height:2.6em}
 .touch #radio{bottom:auto;top:calc(max(10px,env(safe-area-inset-top)) + 70px);transform:translate(-50%,-260%)}
 .touch #radio.show{transform:translate(-50%,0)}
-/* écrans étroits : la barre de boss et la radio passent sous le panneau de gauche */
-@media (max-aspect-ratio:1/1){
-  .prog{top:max(3px,env(safe-area-inset-top));width:calc(100vw - 24px)}.prog .bar{height:5px}
-  #bossBar{top:calc(max(10px,env(safe-area-inset-top)) + 104px);width:calc(100vw - 24px)}
-  .convoy #bossBar{top:calc(max(10px,env(safe-area-inset-top)) + 140px)}
-  .touch #radio{top:calc(max(10px,env(safe-area-inset-top)) + 146px)}
-  .touch.convoy #radio{top:calc(max(10px,env(safe-area-inset-top)) + 182px)}
-}
+/* écrans étroits : la radio passe sous le panneau de gauche */
+@media (max-aspect-ratio:1/1){.touch #radio{top:170px}}
 /* tactile en paysage : la radio en bas au centre, entre joystick et boutons */
 @media (min-aspect-ratio:1/1){
-  .touch #radio{top:auto;bottom:max(8px,env(safe-area-inset-bottom));width:min(420px,calc(100vw - 480px));min-width:220px;transform:translate(-50%,160%)}
-  .touch #radio.show{transform:translate(-50%,0)}
-  .touch #radio .pic{width:46px;height:46px}.touch #radio .tx{font-size:14px;min-height:0}
+  .touch #radio{top:auto;bottom:max(6px,env(safe-area-inset-bottom));left:calc(max(22px,env(safe-area-inset-left)) + 142px);right:calc(max(16px,env(safe-area-inset-right)) + 274px);width:auto;transform:translateY(160%)}
+  .touch #radio.show{transform:none}
+  .touch #radio .pic{width:44px;height:44px}.touch #radio .tx{font-size:14px;min-height:0}
 }
+/* --- pastilles d'aide --- */
+#coach{position:fixed;z-index:14;left:50%;top:calc(max(10px,env(safe-area-inset-top)) + 64px);transform:translate(-50%,-14px);width:min(520px,calc(100vw - 2 * min(290px,31vw)));min-width:min(330px,92vw);background:rgba(6,16,36,.9);border:2px solid var(--cy);border-radius:14px;padding:10px 14px;font-size:clamp(14px,1.7vw,16px);line-height:1.38;opacity:0;visibility:hidden;transition:opacity .25s,transform .25s,visibility .25s;pointer-events:none;box-shadow:0 6px 30px rgba(0,0,0,.45)}
+#coach.show{opacity:1;visibility:visible;transform:translate(-50%,0)}
+#coach b{color:var(--cy)}#coach .y{color:#ffd23f}#coach .m{color:var(--mg)}#coach .r{color:#ff6080}
+#coach .hd{display:flex;justify-content:space-between;align-items:center;gap:10px;font:700 15px "Chakra Petch";color:#fff;margin-bottom:2px}
+#coach button{pointer-events:auto;min-height:0;padding:5px 12px;font-size:13px}
+#coach:not(.tuto) .hd{display:none}
+body:has(#bossBar.show) #coach{top:calc(max(10px,env(safe-area-inset-top)) + 92px)}
 /* --- tactile --- */
 #cockpit{position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:8;display:none}
 .cockpit.playing #cockpit{display:block}
@@ -140,19 +148,19 @@ body:not(.touch) .touch-only{display:none}
 @media (orientation:portrait){.touch.playing #rotate{display:flex}}
 #touch{display:none;position:fixed;inset:0;pointer-events:none;z-index:11}
 .touch.playing #touch{display:block}
-#touch button{pointer-events:auto;position:absolute;border-radius:50%;width:76px;height:76px;padding:0;font-size:13px;background:rgba(56,232,255,.18);color:#fff;box-shadow:inset 0 0 0 2px rgba(56,232,255,.7);backdrop-filter:blur(2px)}
-#btnBomb{right:max(30px,env(safe-area-inset-right));bottom:max(126px,calc(env(safe-area-inset-bottom) + 126px))}
-#btnRoll{right:max(122px,calc(env(safe-area-inset-right) + 122px));bottom:max(22px,env(safe-area-inset-bottom))}
-#btnFire{right:max(18px,env(safe-area-inset-right));bottom:max(22px,env(safe-area-inset-bottom));width:92px!important;height:92px!important;font-size:16px!important;background:rgba(255,79,216,.22)!important;box-shadow:inset 0 0 0 3px var(--mg)!important}
-#btnFire.on{background:rgba(255,79,216,.6)!important;transform:scale(.95)}
-#btnBomb{background:rgba(255,224,96,.18);box-shadow:inset 0 0 0 2px #ffe060}
+#touch button{pointer-events:auto;touch-action:none;position:absolute;border-radius:50%;width:74px;height:74px;min-height:0;padding:0;font-size:13px;background:rgba(56,232,255,.18);color:#fff;box-shadow:inset 0 0 0 2px rgba(56,232,255,.7);backdrop-filter:blur(2px)}
+#btnFire{right:max(16px,env(safe-area-inset-right));bottom:max(18px,env(safe-area-inset-bottom));width:96px!important;height:96px!important;font-size:17px!important;background:rgba(255,79,216,.22)!important;box-shadow:inset 0 0 0 3px var(--mg)!important}
+#btnBoost{right:calc(max(16px,env(safe-area-inset-right)) + 106px);bottom:max(14px,env(safe-area-inset-bottom));background:rgba(255,154,60,.2)!important;box-shadow:inset 0 0 0 2px var(--or)!important}
+#btnRoll{right:calc(max(16px,env(safe-area-inset-right)) + 96px);bottom:calc(max(14px,env(safe-area-inset-bottom)) + 84px)}
+#btnBomb{right:calc(max(16px,env(safe-area-inset-right)) + 8px);bottom:calc(max(18px,env(safe-area-inset-bottom)) + 104px);background:rgba(255,224,96,.18)!important;box-shadow:inset 0 0 0 2px #ffe060!important}
+#btnTurn{right:calc(max(16px,env(safe-area-inset-right)) + 190px);bottom:max(14px,env(safe-area-inset-bottom));line-height:1.05}
+#touch button.on{filter:brightness(1.6);transform:scale(.94)}
+#bombN{display:block;font-size:12px;color:#ffe060;line-height:1}
 #btnPause{pointer-events:auto;position:fixed;z-index:13;top:max(10px,env(safe-area-inset-top));right:max(10px,env(safe-area-inset-right));width:46px;height:46px;padding:0;border-radius:10px;background:rgba(255,255,255,.12);color:#fff;display:none;font-size:18px}
 .playing #btnPause{display:block}
-.drag-hint{position:absolute;left:8%;bottom:16%;color:rgba(255,255,255,.55);font-size:14px;font-family:"Chakra Petch";animation:fade 6s forwards}
-@keyframes fade{0%,70%{opacity:1}100%{opacity:0}}
 /* --- panneaux --- */
 .panel{margin:auto;background:rgba(8,16,36,.94);border:2px solid rgba(143,211,255,.3);border-radius:18px;padding:24px;width:min(560px,100%);display:flex;flex-direction:column;gap:14px}
-#pause,#options,#debrief{background:rgba(3,6,16,.6);align-items:center;justify-content:center}
+#pause,#options,#debrief,#help,#first{background:rgba(3,6,16,.6);align-items:center;justify-content:center}
 .opt{display:flex;justify-content:space-between;align-items:center;gap:12px}
 .opt input[type=range]{width:52%;accent-color:var(--cy);height:30px}
 .opt input[type=checkbox]{width:26px;height:26px;accent-color:var(--cy)}
@@ -169,7 +177,54 @@ body:not(.touch) .touch-only{display:none}
 .say img{width:64px;height:64px;border-radius:10px;flex:none}
 .say p{margin:0}
 #rotate{display:none}
-@media (max-width:700px){
+.gain{display:flex;justify-content:space-between;align-items:center;gap:12px;background:rgba(255,79,216,.12);border-radius:12px;padding:8px 14px;font-weight:600}
+.gain b{font:700 22px "Chakra Petch";color:#ff9af0}
+/* --- aide --- */
+#help .panel{width:min(860px,100%)}
+#help h3{color:var(--cy);font-size:20px;margin:10px 0 6px}#help h3:first-child{margin-top:0}
+#help p{margin:0 0 8px;max-width:68ch}
+.keys{display:grid;grid-template-columns:auto 1fr;gap:6px 16px;margin:0 0 8px;align-items:baseline}
+.keys dt{font:700 15px "Chakra Petch";color:#ffe9a0}.keys dd{margin:0}
+.cols{display:grid;grid-template-columns:1fr 1fr;gap:4px 28px}
+/* --- atelier --- */
+#shop{justify-content:flex-end;align-items:stretch;background:linear-gradient(270deg,rgba(5,10,24,.95) 48%,rgba(5,10,24,.25) 75%,transparent);overflow:hidden}
+#shop .side{width:min(620px,60vw);display:flex;flex-direction:column;gap:10px;min-height:0}
+#shop .top{display:flex;justify-content:space-between;align-items:center;gap:12px}
+#shop .purse{font:700 24px "Chakra Petch";color:#ff9af0;white-space:nowrap}
+.tabs{display:flex;gap:6px}.tabs button{flex:1;padding:8px 6px;min-height:42px;font-size:15px;background:rgba(25,45,90,.8);color:var(--ink)}
+.tabs button.on{background:var(--cy);color:#041018}
+#items{flex:1;overflow-y:auto;touch-action:pan-y;display:flex;flex-direction:column;gap:8px;min-height:0;padding-right:4px}
+.item{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 14px;align-items:center;background:rgba(25,45,90,.55);border:2px solid transparent;border-radius:12px;padding:10px 12px}
+.item.on{border-color:var(--cy)}
+.item h3{font-size:18px}.item p{margin:2px 0 0;font-size:14px;color:#b9cce6;line-height:1.3}
+.item button{padding:8px 14px;min-height:42px;min-width:104px;font-size:15px}
+.item button.buy{background:#ff8ae6}.item button:disabled{opacity:.45;cursor:default}
+.pips{display:flex;gap:4px;margin-top:6px}.pips i{width:26px;height:7px;border-radius:3px;background:rgba(255,255,255,.16)}.pips i.f{background:var(--cy)}
+.st{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;font-size:12px;color:var(--dim);margin-top:6px;align-items:center}.st .pips{margin:0}
+.sw{display:inline-block;width:16px;height:16px;border-radius:5px;margin-right:6px;vertical-align:-2px;border:1px solid rgba(255,255,255,.4)}
+#shopSay{position:absolute;left:max(16px,env(safe-area-inset-left));bottom:max(16px,env(safe-area-inset-bottom));width:min(330px,34vw);display:flex;gap:10px;align-items:center;background:rgba(6,14,32,.86);border:2px solid #ffd23f;border-radius:14px;padding:8px;font-size:14px;line-height:1.3}
+#shopSay img{width:56px;height:56px;border-radius:9px;flex:none}
+@media (max-aspect-ratio:1/1){#shop{align-items:flex-end;background:linear-gradient(0deg,rgba(5,10,24,.96) 60%,transparent 80%)}#shop .side{width:100%;height:66%}#shopSay{display:none}.cols{grid-template-columns:1fr}}
+@media (max-height:480px){
+  #menu .in{width:min(700px,100%);padding-left:0}.menu{grid-template-columns:repeat(3,1fr)}
+  #menu .logo.img img{width:auto;height:84px;margin:-10px 0 -14px -8px}
+  .menu button small{font-size:12px;white-space:nowrap}.menu button{padding-inline:12px}
+  #select{gap:10px}.cards{grid-template-columns:repeat(5,minmax(0,1fr));gap:8px}.card{padding:11px;min-height:190px}.card h3{font-size:17px}.card .pl,.card .best{font-size:12.5px}
+  .squad{display:none}.brief h2{font-size:26px!important}.brief .pl{margin:2px 0 8px}#btext{min-height:6.4em!important}.obj{margin:8px 0;gap:3px;font-size:15px}
+  #debrief .panel,#help .panel{padding-bottom:6px}#help,#debrief{padding-block:8px}
+  #combo{min-height:1.2em}
+  body:has(#bossBar.show) #coach{top:96px}body:has(#bossBar.show) #warn{top:54%}#goal{margin-top:3px}
+  #radar{width:92px;height:92px;margin-top:2px}
+  .wings img{width:26px;height:26px}.wings{margin-top:5px}.tl{width:min(200px,30vw)}.lab{font-size:12px}
+  #score{font-size:20px}#combo,#gems{font-size:13px}
+  #btnRoll{bottom:calc(max(14px,env(safe-area-inset-bottom)) + 80px)}
+  #coach{top:calc(max(6px,env(safe-area-inset-top)) + 46px);padding:7px 11px;font-size:13px;line-height:1.3}
+  #shopSay{font-size:12px;width:30vw}#shopSay img{width:40px;height:40px}
+  .panel{padding:16px;gap:9px}.panel h2{font-size:22px}
+  #pause .panel{width:min(620px,100%);display:grid;grid-template-columns:1fr 1fr}#pause h2,#pGoal{grid-column:1/-1}
+  .rank{font-size:72px}.stats{font-size:14px;gap:2px 14px}.say img{width:46px;height:46px}.say p{font-size:14px}
+}
+@media (max-width:700px) and (max-aspect-ratio:1/1){
   .brief{grid-template-columns:minmax(0,1fr);gap:14px}
   .brief .who{display:flex;gap:12px;align-items:center}.brief .who img{width:84px}
   .res{grid-template-columns:minmax(0,1fr)}
@@ -187,21 +242,57 @@ body:not(.touch) .touch-only{display:none}
 <canvas id="c"></canvas>
 <div id="damage"></div><div id="flash"></div>
 
+<canvas id="hud2d" aria-hidden="true"></canvas>
+
 <section id="title" class="screen show">
   <div class="logo">SPACERS</div>
   <div class="sub">Escadrille Comète · Kepler-Halo, 2287</div>
-  <div class="row">
-    <button id="bPlay">Jouer</button>
-    <button id="bOpt" class="ghost">Options</button>
-    <button id="bFull" class="ghost">Plein écran</button>
+  <button id="bStart">Appuie pour commencer</button>
+</section>
+
+<section id="menu" class="screen">
+  <div class="in">
+    <div class="logo">SPACERS</div>
+    <div class="menu">
+      <button id="bPlay" class="main">Campagne<small id="mCamp"></small></button>
+      <button id="bTuto">Entraînement<small id="mTuto"></small></button>
+      <button id="bPatrol">Patrouille sans fin<small id="mPatrol"></small></button>
+      <button id="bShop">Atelier<small id="mShop" class="badge"></small></button>
+      <button id="bHelp">Comment jouer<small>But, commandes, ennemis</small></button>
+      <button id="bOpt">Options<small>Son, vue, pilotage</small></button>
+      <button id="bFull">Plein écran<small id="mFull">Pour mieux s’immerger</small></button>
+    </div>
   </div>
-  <p class="hint" id="ctrlHint"></p>
+</section>
+
+<section id="first" class="screen">
+  <div class="panel">
+    <h2>Première sortie ?</h2>
+    <div class="say"><img id="fPortrait" alt=""><p>« Comète 1, je vous conseille un passage au simulateur : trois minutes pour apprendre à piloter, tirer et vous retourner. Vous pourrez le refaire quand vous voudrez. »</p></div>
+    <div class="row"><button id="fTuto">Faire l’entraînement</button><button id="fGo" class="ghost">Partir en mission</button></div>
+  </div>
+</section>
+
+<section id="help" class="screen">
+  <div class="panel">
+    <div id="helpBody"></div>
+    <div class="row"><button id="hClose">Fermer</button><button id="hTuto" class="ghost">Faire l’entraînement</button></div>
+  </div>
+</section>
+
+<section id="shop" class="screen">
+  <div id="shopSay"><img id="shopPic" alt=""><span id="shopTxt"></span></div>
+  <div class="side">
+    <div class="top"><h2>Atelier</h2><span class="purse" id="purse"></span><button id="sBack" class="ghost">Retour</button></div>
+    <div class="tabs" id="tabs"><button data-t="up">Améliorations</button><button data-t="main">Canons</button><button data-t="sec">Secondaire</button><button data-t="paint">Livrée</button></div>
+    <div id="items"></div>
+  </div>
 </section>
 
 <section id="select" class="screen">
   <h2 class="disp" style="font-size:clamp(28px,5vw,42px)">Choisis ta mission</h2>
   <div class="cards" id="cards"></div>
-  <button class="ghost" id="bBack1">Retour</button>
+  <div class="row"><button class="ghost" id="bBack1">Retour</button><button class="ghost" id="bShop2">Atelier</button></div>
 </section>
 
 <section id="briefing" class="screen">
@@ -213,7 +304,7 @@ body:not(.touch) .touch-only{display:none}
       <div id="btext"></div>
       <ul class="obj" id="bObj"></ul>
       <div class="squad" id="bSquad"></div>
-      <div class="row"><button id="bGo">Décoller</button><button id="bSkip" class="ghost">Passer le briefing</button><button id="bBack2" class="ghost">Retour</button></div>
+      <div class="row"><button id="bGo">Décoller</button><button id="bShop3" class="ghost">Atelier</button><button id="bBack2" class="ghost">Retour</button></div>
     </div>
   </div>
 </section>
@@ -222,17 +313,17 @@ body:not(.touch) .touch-only{display:none}
   <div class="tl">
     <div class="lab"><span>Bouclier</span><span><b id="weapon">Laser</b> · <span id="bombs"></span></span></div>
     <div class="bar" id="shield"><i id="shieldFill"></i></div>
+    <div class="bar" id="boost"><i id="boostFill"></i></div>
     <div class="wings" id="wings"></div>
-    <div class="cargo"><div class="lab"><span>Convoi</span></div><div class="cb"><div class="bar"><i></i></div><div class="bar"><i></i></div><div class="bar"><i></i></div></div></div>
+    <div class="cargo"><div class="lab"><span id="allyName">Convoi</span></div><div class="cb"><div class="bar"><i></i></div><div class="bar"><i></i></div><div class="bar"><i></i></div></div></div>
   </div>
-  <div class="prog"><div class="bar"><i id="progFill"></i></div></div>
+  <div class="prog"><div class="bar"><i id="progFill"></i></div><div id="goal"></div></div>
   <div id="bossBar"><div id="bossName"></div><div class="bar"><i id="bossFill"></i></div></div>
-  <div class="tr"><div id="score">0</div><div id="combo"></div></div>
-  <div id="markers"></div>
-  <div id="reticle"></div>
-  <div id="offL" class="off"></div><div id="offR" class="off"></div>
+  <div class="tr"><div id="score">0</div><div id="gems"></div><div id="combo"></div><div id="radar"></div></div>
   <div id="warn"></div>
 </div>
+
+<div id="coach"><div class="hd"><span id="cTitle"></span><button id="cSkip" class="ghost">Passer l’étape</button></div><div id="cText"></div></div>
 
 <div id="radio"><div class="pic"><img id="rPic" alt=""></div><div><div class="nm" id="rName"></div><div class="tx" id="rText"></div></div></div>
 
@@ -248,7 +339,9 @@ body:not(.touch) .touch-only{display:none}
 <div id="touch">
   <div id="stick"><div id="knob"></div></div>
   <button id="btnRoll">Tonneau</button>
-  <button id="btnBomb">Bombe</button>
+  <button id="btnTurn">Demi-tour</button>
+  <button id="btnBoost">Boost</button>
+  <button id="btnBomb"><span id="bombLbl">Torpille</span><span id="bombN"></span></button>
   <button id="btnFire">Feu</button>
 </div>
 <div id="rotate"><div><b>Tourne ton téléphone</b><br>Spacers se joue en paysage, comme une manette.</div></div>
@@ -257,8 +350,10 @@ body:not(.touch) .touch-only{display:none}
 <section id="pause" class="screen">
   <div class="panel">
     <h2>Pause</h2>
+    <p id="pGoal" style="margin:0;color:#ffe9a0"></p>
     <button id="pResume">Reprendre</button>
     <button id="pRestart" class="ghost">Recommencer la mission</button>
+    <button id="pHelp" class="ghost">Commandes et aide</button>
     <button id="pOpt" class="ghost">Options</button>
     <button id="pQuit" class="ghost">Quitter vers le menu</button>
   </div>
@@ -271,6 +366,8 @@ body:not(.touch) .touch-only{display:none}
     <label class="opt">Musique<input type="range" id="oMusic" min="0" max="1" step="0.05"></label>
     <label class="opt">Effets sonores<input type="range" id="oSfx" min="0" max="1" step="0.05"></label>
     <label class="opt">Vue cockpit (touche V)<input type="checkbox" id="oCockpit"></label>
+    <label class="opt">Inverser haut et bas (joystick, clavier)<input type="checkbox" id="oInv"></label>
+    <label class="opt">Pastilles d’aide pendant les missions<input type="checkbox" id="oTips"></label>
     <label class="opt">Tir automatique<input type="checkbox" id="oAuto"></label>
     <label class="opt touch-only">Piloter en inclinant le téléphone<input type="checkbox" id="oTilt"></label>
     <p class="hint touch-only" id="tiltMsg" style="margin:0"></p>
@@ -282,6 +379,7 @@ body:not(.touch) .touch-only{display:none}
   <div class="panel">
     <h2 id="dTitle"></h2>
     <div class="res"><div class="rank" id="dRank"></div><div class="stats" id="dStats"></div></div>
+    <div class="gain" id="dGain"></div>
     <div class="say"><img id="dPortrait" alt=""><p id="dText"></p></div>
     <div class="row" id="dBtns"></div>
   </div>

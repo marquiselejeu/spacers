@@ -1,30 +1,33 @@
-// Moteur de jeu : vol en couloir, tirs, ennemis, ailiers, boss.
+// Moteur de jeu : vol libre, tirs, objectifs, ailiers. Les ennemis, les boss et l'affichage
+// tête haute sont dans enemies.js, boss.js et hud.js.
 import * as THREE from 'three';
 import * as M from './models.js';
 import { Particles, Blasts } from './fx.js';
-import { input, consume, pollInput } from './input.js';
+import { World } from './world.js';
+import { input, consume, readAxes } from './input.js';
 import { sfx, playMusic } from './audio.js';
 import { WINGMEN } from './data.js';
+import { loadout } from './shop.js';
+import { enemiesMixin } from './enemies.js';
+import { bossMixin } from './boss.js';
+import { hudMixin } from './hud.js';
 
-const W = 52;                 // vitesse d'approche du décor (unités/s)
-const PB_SPEED = 250;         // vitesse des tirs joueur
-const tmpV = new THREE.Vector3(), tmpV2 = new THREE.Vector3(), tmpV3 = new THREE.Vector3();
-const rand = (a, b) => a + Math.random() * (b - a);
-const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-const pick = arr => arr[Math.floor(Math.random() * arr.length)];
+export const rand = (a, b) => a + Math.random() * (b - a);
+export const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+export const pick = arr => arr[Math.floor(Math.random() * arr.length)];
+export const wrapA = a => Math.atan2(Math.sin(a), Math.cos(a));
 
-const ENEMY = {
-  shard: { hp: 1, r: 2.4, score: 100, make: M.makeShard, fire: 0.17 },
-  dart: { hp: 4, r: 2.4, score: 250, make: M.makeDart, fire: 0.7 },
-  pod: { hp: 16, r: 4.5, score: 600, make: M.makePod, fire: 0 },
-  mine: { hp: 2, r: 2.2, score: 150, make: M.makeMine, fire: 0 },
-};
-const SCALE = { shard: 1.8, dart: 1.4, pod: 1.3, mine: 1.35 };
-const WING_SLOTS = { roc: [-6.5, 0.5, -13], etincelle: [6.5, 1.2, -15], boulon: [0, 4.6, -21] };
-const WING_COLORS = { roc: 0x5fe08a, etincelle: 0xff9a3c, boulon: 0xffd23f };
+const CRUISE = 42, BOOST = 96, TURN = 1.45, PITCH = 1.15, MAXP = 1.25;
+const UTURN_T = 0.95, ROLL_T = 0.55;
+const LIMIT = 600;                        // rayon de la zone de combat
+export const WING_COLORS = { roc: 0x5fe08a, etincelle: 0xff9a3c, boulon: 0xffd23f };
+const WING_SLOTS = { roc: [-12, -1, -24], etincelle: [13, 1, -28], boulon: [3, 7, -38] };
+const v1 = new THREE.Vector3(), v2 = new THREE.Vector3(), v3 = new THREE.Vector3(), v4 = new THREE.Vector3();
+const eul = new THREE.Euler(0, 0, 0, 'YXZ'), q1 = new THREE.Quaternion();
+const DEFAULT_LOOK = { sky1: '#0a1630', sky2: '#250b3a', neb1: '#1f6fb0', neb2: '#9a2a8a', fog: '#0a1430', rocks: 0.35, planet: '#c86b3c' };
 
 // segment [a,b] contre sphère (c,r)
-function segHit(a, b, c, r) {
+export function segHit(a, b, c, r) {
   const abx = b.x - a.x, aby = b.y - a.y, abz = b.z - a.z;
   const acx = c.x - a.x, acy = c.y - a.y, acz = c.z - a.z;
   const ab2 = abx * abx + aby * aby + abz * abz || 1e-6;
@@ -32,906 +35,681 @@ function segHit(a, b, c, r) {
   const dx = a.x + abx * t - c.x, dy = a.y + aby * t - c.y, dz = a.z + abz * t - c.z;
   return dx * dx + dy * dy + dz * dz <= r * r;
 }
+// oriente un vaisseau (nez vers -z) selon une direction
+export function faceDir(obj, d, bank = 0) {
+  eul.set(Math.asin(clamp(d.y, -1, 1)), Math.atan2(-d.x, -d.z), bank); obj.quaternion.setFromEuler(eul);
+}
 
 export class Game {
   constructor(canvas, ui, hooks) {
     this.canvas = canvas; this.ui = ui; this.hooks = hooks;
-    this.camX = 0; this.camV = 0; this.camLean = 0;   // virage du couloir
-    this.view = 'cockpit';                             // 'cockpit' | 'ext'
+    this.view = 'cockpit';
     this.mobile = input.touch;
     const r = this.renderer = new THREE.WebGLRenderer({ canvas, antialias: !this.mobile, powerPreference: 'high-performance' });
     r.setPixelRatio(Math.min(devicePixelRatio, this.mobile ? 1.5 : 2));
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(65, 1, 0.5, 1500);
-    this.B = { x: 12, y: 7 };
-    this.state = 'attract';
-    this.setupWorld();
+    this.camQ = new THREE.Quaternion();
+    this.state = 'attract'; this.cache = {}; this.axes = { x: 0, y: 0 }; this.lastHud = {};
+    this.center = new THREE.Vector3();
+    this.setup();
+    this.initHud();
     this.resize();
     addEventListener('resize', () => this.resize());
     addEventListener('orientationchange', () => setTimeout(() => this.resize(), 300));
-    this.cache = {};
   }
 
-  // ---------------------------------------------------------------- monde
-  setupWorld() {
+  setup() {
     const s = this.scene;
-    this.hemi = new THREE.HemisphereLight(0x8fb8ff, 0x301040, 1.2); s.add(this.hemi);
-    const sun = new THREE.DirectionalLight(0xffffff, 2.2); sun.position.set(-0.6, 1, 0.5); s.add(sun);
-    const rim = new THREE.DirectionalLight(0xff60d0, 0.9); rim.position.set(0.8, -0.4, -1); s.add(rim);
-    s.fog = new THREE.Fog(0x0b1430, 130, 430);
-
-    // ciel nébuleux
-    this.skyU = { c1: { value: new THREE.Color() }, c2: { value: new THREE.Color() }, n1: { value: new THREE.Color() }, n2: { value: new THREE.Color() }, t: { value: 0 } };
-    const sky = new THREE.Mesh(new THREE.SphereGeometry(900, 32, 16), new THREE.ShaderMaterial({
-      side: THREE.BackSide, depthWrite: false, uniforms: this.skyU,
-      vertexShader: `varying vec3 vP; void main(){ vP=normalize(position); gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
-      fragmentShader: `
-        uniform vec3 c1,c2,n1,n2; uniform float t; varying vec3 vP;
-        float h(vec3 p){return fract(sin(dot(p,vec3(127.1,311.7,74.7)))*43758.5453);}
-        float n(vec3 p){vec3 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);
-          return mix(mix(mix(h(i),h(i+vec3(1,0,0)),f.x),mix(h(i+vec3(0,1,0)),h(i+vec3(1,1,0)),f.x),f.y),
-                     mix(mix(h(i+vec3(0,0,1)),h(i+vec3(1,0,1)),f.x),mix(h(i+vec3(0,1,1)),h(i+vec3(1,1,1)),f.x),f.y),f.z);}
-        float fbm(vec3 p){float v=0.,a=.5;for(int i=0;i<4;i++){v+=a*n(p);p*=2.1;a*=.5;}return v;}
-        void main(){ vec3 p=vP; float g=p.y*.5+.5; vec3 col=mix(c2,c1,g);
-          float a=fbm(p*2.2+vec3(0.,0.,t*.01)); float b=fbm(p*3.7-vec3(t*.008,0.,0.)+4.);
-          col+=n1*pow(a,2.6)*1.25+n2*pow(b,3.)*1.15;
-          float st=step(.9985,h(floor(p*260.)))*.55; col+=vec3(st);
-          gl_FragColor=vec4(col,1.);}`,
-    }));
-    s.add(sky); this.sky = sky;
-
-    // planète
-    this.planet = new THREE.Mesh(new THREE.SphereGeometry(140, 32, 20), new THREE.MeshStandardMaterial({ color: 0xc86b3c, roughness: 1, fog: false }));
-    this.planet.position.set(-330, -120, -760); s.add(this.planet);
-    const atm = M.glowSprite(0x6ab0ff, 380, 0.25); atm.material.fog = false; this.planet.add(atm);
-
-    // étoiles filantes (traînées de vitesse)
-    const N = 420, sp = new Float32Array(N * 3);
-    for (let i = 0; i < N; i++) { sp[i * 3] = rand(-160, 160); sp[i * 3 + 1] = rand(-110, 110); sp[i * 3 + 2] = rand(-600, 20); }
-    const sg = new THREE.BufferGeometry(); sg.setAttribute('position', new THREE.BufferAttribute(sp, 3));
-    this.stars = new THREE.Points(sg, new THREE.PointsMaterial({ color: 0x9fb8d8, size: 1.2, sizeAttenuation: false, fog: false, transparent: true, opacity: 0.55 }));
-    s.add(this.stars);
-    const LN = 36, lp = new Float32Array(LN * 6);
-    for (let i = 0; i < LN; i++) this.resetStreak(lp, i, rand(-300, 20));
-    const lg = new THREE.BufferGeometry(); lg.setAttribute('position', new THREE.BufferAttribute(lp, 3));
-    this.streaks = new THREE.LineSegments(lg, new THREE.LineBasicMaterial({ color: 0x7fd8ff, transparent: true, opacity: 0.18, blending: THREE.AdditiveBlending }));
-    s.add(this.streaks);
-
-    // astéroïdes de décor
-    this.decor = [];
-    for (let i = 0; i < 34; i++) {
-      const m = M.makeAsteroid(rand(2.5, 9));
-      this.placeDecor(m, rand(-420, 0)); s.add(m);
-      this.decor.push({ m, spin: new THREE.Vector3(rand(-0.6, 0.6), rand(-0.6, 0.6), rand(-0.6, 0.6)) });
-    }
-    // arches cristallines
-    this.arches = [];
-    for (let i = 0; i < 6; i++) { const a = M.makeArch(); a.position.set(0, 0, -i * 75 - 60); a.visible = false; s.add(a); this.arches.push(a); }
-    // porte-vaisseaux au loin
-    this.vigilant = M.makeVigilant(); this.vigilant.position.set(95, -30, -330); this.vigilant.rotation.y = 0.1; this.vigilant.visible = false; s.add(this.vigilant);
-
+    this.world = new World(s, this.mobile);
     this.particles = new Particles(s);
     this.blasts = new Blasts(s);
-
-    // joueur
     this.ship = M.makeLance(0x38e8ff); s.add(this.ship);
-    this.player = { pos: new THREE.Vector3(), vel: new THREE.Vector3(), target: new THREE.Vector3() };
-
-    // ailiers
+    this.player = {
+      pos: new THREE.Vector3(), vel: new THREE.Vector3(), q: new THREE.Quaternion(), fwd: new THREE.Vector3(0, 0, -1), right: new THREE.Vector3(1, 0, 0), up: new THREE.Vector3(0, 1, 0),
+      yaw: 0, pitch: 0, bank: 0, ix: 0, iy: 0, speed: CRUISE, alive: false, shield: 100, roll: 0, ut: null, inv: 0, boostE: 1, strafe: 0, isPlayer: true,
+    };
     this.wing = WINGMEN.map(id => {
       const mesh = M.makeLance(WING_COLORS[id]); s.add(mesh);
-      return { id, mesh, pos: new THREE.Vector3(...WING_SLOTS[id]), vel: new THREE.Vector3(), hp: 100, out: false, cd: rand(0.3, 1), ph: rand(0, 6), danger: null };
+      return { id, mesh, pos: new THREE.Vector3(...WING_SLOTS[id]), vel: new THREE.Vector3(), dir: new THREE.Vector3(0, 0, -1), bank: 0, hp: 100, out: false, cd: 0, ph: rand(0, 6), danger: null, tgt: null };
     });
-
     // pools de tirs
     this.pb = []; this.eb = [];
-    const boxG = new THREE.BoxGeometry(0.16, 0.16, 3.2);
+    const boxG = new THREE.BoxGeometry(0.16, 0.16, 3.4);
     const pMat = c => new THREE.MeshBasicMaterial({ color: c, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false });
     this.pbMats = { player: pMat(0x8ff4ff), roc: pMat(0x8fffb0), etincelle: pMat(0xffc080), boulon: pMat(0xffe880) };
-    for (let i = 0; i < 180; i++) {
+    for (let i = 0; i < 170; i++) {
       const m = new THREE.Mesh(boxG, this.pbMats.player); m.visible = false;
-      const gl = M.glowSprite(0x38e8ff, 1.6, 0.55); m.add(gl);
-      s.add(m); this.pb.push({ m, gl, on: false, prev: new THREE.Vector3(), vel: new THREE.Vector3(), life: 0, dmg: 1, owner: null });
+      const gl = M.glowSprite(0x38e8ff, 1.6, 0.55); m.add(gl); s.add(m);
+      this.pb.push({ m, gl, on: false, prev: new THREE.Vector3(), vel: new THREE.Vector3(), life: 0, dmg: 1, owner: null, hitSet: null });
     }
-    for (let i = 0; i < 320; i++) {
-      const m = M.glowSprite(0xff4fd8, 2.0); m.visible = false;
-      const core = M.glowSprite(0xffffff, 0.8); m.add(core);
-      s.add(m); this.eb.push({ m, on: false, vel: new THREE.Vector3(), life: 0, prev: new THREE.Vector3() });
+    for (let i = 0; i < 260; i++) {
+      const m = M.glowSprite(0xff4fd8, 2.4); m.visible = false;
+      m.add(M.glowSprite(0xffffff, 0.45)); s.add(m);
+      this.eb.push({ m, on: false, vel: new THREE.Vector3(), life: 0, prev: new THREE.Vector3(), dmg: 7 });
     }
-    // réticule 3D
-    this.enemies = []; this.pickups = []; this.bombs = []; this.cargos = []; this.lasers = [];
-    this.pool = { shard: [], dart: [], pod: [], mine: [], rock: [] };
-
-    // lasers de boss (2)
-    for (let i = 0; i < 2; i++) {
-      const m = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial({ color: 0xff3060, transparent: true, opacity: 0.5, blending: THREE.AdditiveBlending, depthWrite: false }));
-      m.visible = false; s.add(m);
-      this.lasers.push({ m, on: false, t: 0, dir: 'h', v: 0 });
-    }
-  }
-
-  resetStreak(a, i, z) {
-    const ang = Math.random() * Math.PI * 2, rr = rand(14, 45);
-    const x = (this.camX || 0) + Math.cos(ang) * rr, y = Math.sin(ang) * rr * 0.7;
-    a.set([x, y, z, x, y, z + rand(4, 10)], i * 6);
-  }
-  placeDecor(m, z) {
-    let x, y;
-    do { x = rand(-150, 150); y = rand(-70, 70); } while (Math.abs(x) < 26 && Math.abs(y) < 18);
-    m.position.set(x + (this.camX || 0), y, z);
+    this.enemies = []; this.pickups = []; this.gems = []; this.bombs = []; this.allies = []; this.rings = [];
+    this.pool = {}; this.timers = [];
+    this.setupBeams();
   }
 
   resize() {
-    const w = innerWidth, h = innerHeight;
+    const w = innerWidth, h = innerHeight, asp = w / h;
     this.renderer.setSize(w, h, false);
-    const asp = w / h;
     this.camera.aspect = asp;
-    this.camera.fov = clamp(2 * Math.atan(Math.tan((82 * Math.PI / 180) / 2) / asp) * 180 / Math.PI, 58, 92);
-    this.camera.updateProjectionMatrix();
-    this.B = asp < 1 ? { x: 7, y: 8.5 } : { x: 12.5, y: 7.2 };
+    this.baseFov = clamp(2 * Math.atan(Math.tan((92 * Math.PI / 180) / 2) / asp) * 180 / Math.PI, 56, 92);
+    this.camera.fov = this.baseFov; this.camera.updateProjectionMatrix();
     this.particles.setScale(h * this.renderer.getPixelRatio());
     this.w = w; this.h = h;
-  }
-
-  applyLook(m) {
-    const L = m ? m.look : { sky1: '#0a1630', sky2: '#250b3a', neb1: '#1f6fb0', neb2: '#9a2a8a', fog: '#0a1430', rocks: 0.6, planet: '#c86b3c' };
-    this.skyU.c1.value.set(L.sky1); this.skyU.c2.value.set(L.sky2);
-    this.skyU.n1.value.set(L.neb1); this.skyU.n2.value.set(L.neb2);
-    this.scene.fog.color.set(L.fog);
-    this.planet.visible = !!L.planet; if (L.planet) this.planet.material.color.set(L.planet);
-    const nr = Math.round(this.decor.length * (L.rocks ?? 0.6));
-    this.decor.forEach((d, i) => (d.m.visible = i < nr));
-    this.arches.forEach(a => (a.visible = !!L.arches));
-    this.vigilant.visible = !!L.convoy;
+    this.resizeHud();
   }
 
   // ---------------------------------------------------------------- partie
-  start(mission, fromBoss = false) {
-    this.mission = mission;
-    this.applyLook(mission);
+  start(mission, phase = 0, load = loadout({})) {
+    this.mission = mission; this.load = load;
     this.clearAll();
     const P = this.player;
-    this.camX = this.camV = this.camLean = 0;
-    P.pos.set(0, 0, 0); P.vel.set(0, 0, 0); P.target.set(0, 0, 0);
-    Object.assign(P, { shield: 100, weapon: fromBoss ? 2 : 1, bombs: fromBoss ? 3 : 2, roll: 0, rollCd: 0, inv: 2, fireCd: 0, alive: true, rollDir: 1 });
-    this.ship.visible = true;
-    this.stats = { score: 0, kills: 0, shots: 0, hits: 0, saved: 0, dangers: 0, damage: 0, maxCombo: 0 };
-    this.combo = 0; this.comboT = 0;
-    this.t = fromBoss ? mission.bossTime - 2 : 0;
-    this.evI = 0;
-    while (fromBoss && this.evI < mission.timeline.length && mission.timeline[this.evI].t < this.t) this.evI++;
-    this.boss = null; this.bossDone = false; this.outroT = -1; this.outI = 0;
-    this.reachedBoss = fromBoss;
-    this.chat = { cd: 4, last: {} , hurt: false, lowT: 0, killsSince: 0, wkills: 0 };
-    this.shake = 0; this.dmgFlash = 0;
-    this.sortieT = 10;
+    P.pos.set(0, 0, 0); P.yaw = P.pitch = P.bank = P.ix = P.iy = P.strafe = 0; P.ut = null; P.auto = false;
+    Object.assign(P, { shield: load.maxShield, max: load.maxShield, tier: 1, bombs: load.bombs, roll: 0, rollCd: 0, inv: 2, fireCd: 0, alive: true, rollDir: 1, speed: CRUISE, boostE: 1, boosting: false, tired: false, regenT: 0 });
+    if (phase > 0) { P.tier = 2; P.bombs = load.bombs + 1; }
+    this.orient(0); this.camQ.copy(P.q);
+    this.ship.userData.paint(load.paint.hull, load.paint.trim);
+    this.pbMats.player.color.set(load.weapon.color);
+    this.world.setLook(mission.look, P.pos);
+    this.center.set(0, 0, -120);
+    this.stats = { score: 0, kills: 0, shots: 0, hits: 0, saved: 0, dangers: 0, damage: 0, maxCombo: 0, gems: 0, uturns: 0, rolls: 0, boostT: 0, bombs: 0 };
+    this.combo = 0; this.comboT = 0; this.t = 0; this.idleT = 0;
+    this.chat = { cd: 4, last: {}, hurt: false, lowT: 0, killsSince: 0, wkills: 0 };
+    this.shake = 0; this.dmgFlash = 0; this.endT = 0; this.outroT = -1; this.lock = null;
     this.wing.forEach(w => {
-      w.sortie = null;
-      w.hp = 100; w.out = false; w.danger = null; w.mesh.visible = true;
-      w.pos.set(...WING_SLOTS[w.id]); w.vel.set(0, 0, 0);
+      Object.assign(w, { hp: 100, out: false, danger: null, tgt: null, busy: false, solo: !!mission.solo });
+      w.mesh.visible = !mission.solo; w.out = !!mission.solo;
+      w.pos.set(...WING_SLOTS[w.id]); w.vel.set(0, 0, -CRUISE); w.dir.set(0, 0, -1);
     });
-    // convoi
-    this.cargos.forEach(c => this.scene.remove(c.m)); this.cargos = []; this.convoyX = 0;
-    if (mission.look.convoy) {
-      [[-9.5, -11, -46], [0, -12.5, -64], [9.5, -11, -46]].forEach((p, i) => {
-        const m = M.makeCargo(); m.position.set(...p); this.scene.add(m);
-        this.cargos.push({ m, hp: 100, alive: true, base: new THREE.Vector3(...p), ph: i * 2 });
-      });
-    }
-    input.pause = input.bomb = input.roll = false; // touches pressées sur les écrans de menu
+    this.spawnAllies(mission);
+    for (const k of ['pause', 'bomb', 'roll', 'uturn']) input[k] = false;
     this.state = 'play';
-    playMusic(fromBoss ? 'boss' : 'm' + mission.id);
-    this.ui.root.classList.toggle('convoy', !!mission.look.convoy);
+    this.phases = mission.phases; this.phI = -1;
+    playMusic(mission.music || 'm1');
+    this.ui.root.classList.toggle('convoy', this.allies.length > 0);
+    this.ui.root.classList.toggle('solo', !!mission.solo);
     this.lastHud = {};
+    this.nextPhase(phase);
+  }
+
+  spawnAllies(mission) {
+    for (const a of mission.allies || []) {
+      if (a.kind === 'cargo') {
+        const m = M.makeCargo(); m.position.set(...a.at); m.scale.setScalar(1.9); this.scene.add(m);
+        this.allies.push({ m, pos: m.position, kind: 'cargo', hp: a.hp || 100, max: a.hp || 100, alive: true, r: 6, half: 12, vel: new THREE.Vector3(0, 0, -(a.speed || 0)), ph: rand(0, 6), name: 'Cargo' });
+      } else {
+        const m = this.world.vigilant; m.visible = true; m.position.set(...a.at); m.rotation.set(0, 0, 0); m.scale.setScalar(1.9);
+        this.allies.push({ m, pos: m.position, kind: 'vigilant', hp: a.hp, max: a.hp, alive: true, r: 15, half: 72, vel: new THREE.Vector3(), ph: 0, name: 'Vigilant' });
+        this.world.clearSphere(m.position, 110);
+      }
+    }
   }
 
   clearAll() {
     for (const e of this.enemies) this.releaseEnemy(e);
-    this.enemies = [];
+    this.enemies = []; this.timers = [];
     this.pb.forEach(b => { b.on = false; b.m.visible = false; });
     this.eb.forEach(b => { b.on = false; b.m.visible = false; });
-    this.pickups.forEach(p => this.scene.remove(p.m)); this.pickups = [];
-    this.bombs.forEach(b => this.scene.remove(b.m)); this.bombs = [];
-    this.lasers.forEach(l => { l.on = false; l.m.visible = false; });
-    if (this.boss) { this.scene.remove(this.boss.group); this.boss = null; }
+    for (const l of [this.pickups, this.gems, this.bombs, this.rings]) { l.forEach(p => this.scene.remove(p.m)); l.length = 0; }
+    this.allies.forEach(a => { if (a.kind === 'cargo') this.scene.remove(a.m); }); this.allies = [];
+    this.beams.forEach(l => { l.on = false; l.m.visible = false; });
+    if (this.boss) { this.scene.remove(this.boss.root); this.boss = null; }
     this.particles.clear(); this.blasts.clear();
     this.ui.bossBar.classList.remove('show');
-    this.ui.markers.innerHTML = '';
+    this.clearHud();
   }
 
-  attract() {
-    this.applyLook(null);
-    this.camX = this.camV = this.camLean = 0;
-    this.clearAll();
-    this.cargos.forEach(c => this.scene.remove(c.m)); this.cargos = [];
-    this.state = 'attract';
-    this.ship.visible = true;
-    this.wing.forEach(w => { w.mesh.visible = true; w.out = false; });
-    this.t = 0;
+  // ---------------------------------------------------------------- objectifs
+  // Une mission est une suite de phases (voir data.js). Chaque phase a un but affiché à l'écran.
+  nextPhase(i = this.phI + 1) {
+    if (i >= this.phases.length && this.mission.endless) this.phases.push(this.mission.endless(i));
+    if (i >= this.phases.length) return this.beginOutro();
+    const ph = this.ph = this.phases[i], first = this.phI < 0;
+    this.phI = i; this.phT = 0; this.phTargets = []; this.phSpawned = 0; this.lastSpawn = 0;
+    this.phEv = [
+      ...(ph.radio || []).map(([t, id]) => ({ t, f: () => this.hooks.radio(id, 2) })),
+      ...(ph.danger || []).map(([t, who]) => ({ t, f: () => this.startDanger(who) })),
+      ...(ph.waves || []).map(w => ({ t: w.t, wave: true, f: () => this.spawnWave(w) })),
+    ].sort((a, b) => a.t - b.t);
+    // les positions des missions sont relatives à la zone de combat, qui a pu se déplacer avec le joueur
+    this.origin = this.allies.length ? new THREE.Vector3() : new THREE.Vector3(this.center.x, 0, this.center.z + 120);
+    this.goalPos = ph.at ? new THREE.Vector3(...ph.at).add(this.origin) : null;
+    if (ph.type === 'destroy') this.spawnTargets(ph);
+    if (ph.type === 'boss') this.spawnBoss(ph.boss, ph);
+    if (ph.type === 'tuto') ph.setup?.(this);
+    if (!first) { if (ph.type !== 'tuto') { sfx.objective(); this.hooks.warn(ph.title || ph.goal); } }
+    if (i > 0 && !first && !this.mission.solo && !this.mission.endless) this.player.shield = Math.min(this.player.max, this.player.shield + this.player.max * 0.25);
+    if (i > 0 && !first) for (const a of this.allies) if (a.alive) a.hp = Math.min(a.max, a.hp + a.max * 0.15);
+    if (i > 0 && this.mission.endless) { this.player.shield = Math.min(this.player.max, this.player.shield + this.player.max * 0.2); if (i % 2 === 0) this.player.bombs = Math.min(6, this.player.bombs + 1); }
+    this.hooks.phase?.(ph, i);
   }
+
+  updatePhase(dt) {
+    const ph = this.ph; if (!ph) return;
+    this.phT += dt;
+    while (this.phEv.length && this.phEv[0].t <= this.phT) this.phEv.shift().f();
+    const wavesLeft = this.phEv.some(e => e.wave);
+    const foes = this.foes = this.enemies.reduce((n, e) => n + (e.alive && e.counts ? 1 : 0), 0);
+    let done = false;
+    switch (ph.type) {
+      case 'waves': done = !wavesLeft && (foes === 0 || (foes <= 2 && this.phT - this.lastSpawn > 30)); this.goalTxt = foes ? `${ph.goal} · ${foes}` : ph.goal; break;
+      case 'reach': done = this.player.pos.distanceTo(this.goalPos) < (ph.r || 45); this.goalTxt = ph.goal; break;
+      case 'destroy': { const n = this.phTargets.filter(e => !e.alive).length; done = n >= this.phTargets.length; this.goalTxt = `${ph.goal} · ${n}/${this.phTargets.length}`; break; }
+      case 'defend': { const left = Math.max(0, ph.time - this.phT); done = left <= 0; this.goalTxt = `${ph.goal} · ${Math.floor(left / 60)}:${String(Math.floor(left % 60)).padStart(2, '0')}`; break; }
+      case 'boss': done = this.bossDone; this.goalTxt = ph.goal; break;
+      case 'tuto': { const r = ph.check(this, dt); done = r === true; this.goalTxt = ph.goal + (typeof r === 'string' && r ? ' · ' + r : ''); break; }
+    }
+    if (done) { this.ph = null; this.bossDone = false; ph.end?.(this); this.nextPhase(); }
+  }
+
+  beginOutro() {
+    this.ph = null; this.goalPos = null; this.goalTxt = 'Mission accomplie'; this.outroT = 0; this.player.inv = 999;
+    for (const e of this.enemies) if (e.alive) this.killEnemy(e, false);
+    this.outro = [...(this.mission.outro || [])];
+  }
+
+  after(t, f) { this.timers.push({ t, f }); }
 
   // ---------------------------------------------------------------- boucle
   frame(dt) {
     dt = Math.min(dt, 0.05);
-    this.skyU.t.value += dt;
     if (this.state === 'play') this.update(dt);
-    else if (this.state === 'attract') this.updateAttract(dt);
+    else if (this.state === 'attract' || this.state === 'hangar') this.updateAttract(dt);
     else if (this.state === 'dead' || this.state === 'won') this.updateAfter(dt);
     this.renderer.render(this.scene, this.camera);
   }
 
-  scrollWorld(dt, speed = W) {
-    const sp = this.stars.geometry.attributes.position, a = sp.array;
-    const cx = this.camX || 0;
-    for (let i = 2; i < a.length; i += 3) {
-      a[i] += speed * 2.2 * dt; if (a[i] > 25) a[i] -= 620;
-      const r = a[i - 2] - cx; if (r > 160) a[i - 2] -= 320; else if (r < -160) a[i - 2] += 320;
-    }
-    sp.needsUpdate = true;
-    // le ciel, la planète et le porte-vaisseaux suivent la caméra (parallaxe lointaine)
-    this.sky.position.x = cx;
-    this.planet.position.x = cx * 0.75 - 330;
-    this.vigilant.position.x = cx * 0.85 + 95;
-    const lp = this.streaks.geometry.attributes.position, l = lp.array;
-    for (let i = 0; i < l.length / 6; i++) {
-      l[i * 6 + 2] += speed * 3 * dt; l[i * 6 + 5] += speed * 3 * dt;
-      if (l[i * 6 + 2] > 20) this.resetStreak(l, i, -300);
-    }
-    lp.needsUpdate = true;
-    for (const d of this.decor) {
-      if (!d.m.visible) continue;
-      d.m.position.z += speed * 0.9 * dt;
-      d.m.rotation.x += d.spin.x * dt; d.m.rotation.y += d.spin.y * dt;
-      if (d.m.position.z > 40) this.placeDecor(d.m, -420);
-      const r = d.m.position.x - cx; if (r > 160) d.m.position.x -= 320; else if (r < -160) d.m.position.x += 320;
-    }
-    for (const a of this.arches) {
-      if (!a.visible) continue;
-      a.position.z += speed * dt; a.rotation.z += dt * 0.05;
-      a.position.x += (cx - a.position.x) * Math.min(1, dt * 0.8); // le tunnel suit le virage
-      if (a.position.z > 30) a.position.z -= 450;
-    }
+  attract(mode = 'attract', paint) {
+    if (this.state !== 'attract' && this.state !== 'hangar') { this.clearAll(); this.world.setLook(DEFAULT_LOOK, v1.set(0, 0, 0)); this.t = 0; }
+    else if (!this.attractInit) { this.attractInit = true; this.world.setLook(DEFAULT_LOOK, v1.set(0, 0, 0)); this.t = 0; }
+    this.state = mode; this.ship.visible = true;
+    if (paint) this.ship.userData.paint(paint.hull, paint.trim);
+    this.camera.fov = this.baseFov; this.camera.updateProjectionMatrix();
+    this.wing.forEach(w => { w.mesh.visible = mode === 'attract'; });
   }
 
   updateAttract(dt) {
     this.t += dt;
-    this.scrollWorld(dt, 40);
-    const t = this.t;
-    this.ship.position.set(Math.sin(t * 0.5) * 1.5, Math.sin(t * 0.7) * 0.8, 0);
-    this.ship.rotation.set(Math.sin(t * 0.7) * 0.08, 0, Math.sin(t * 0.5) * 0.25);
+    const t = this.t, c = this.player.pos;
+    if (this.state === 'hangar') {
+      // l'atelier : le vaisseau tourne, décalé à gauche du panneau
+      this.player.vel.set(0, 0, 0); c.set(0, 0, 0);
+      this.world.update(dt, c, this.player.vel);
+      this.ship.position.set(0, 0, 0); eul.set(0.12, t * 0.5, 0); this.ship.quaternion.setFromEuler(eul);
+      this.flicker([this.ship]);
+      const side = this.w > this.h;
+      const sx = this.w / this.h > 1.95 ? 3.9 : 2.7;
+      this.camera.position.set(side ? sx : 0, 2.1, side ? 6.4 : 9); this.camera.lookAt(side ? sx - 0.2 : 0, side ? 0 : -2.2, 0);
+      this.particles.update(dt, 0); return;
+    }
+    this.player.vel.set(0, 0, -40); c.addScaledVector(this.player.vel, dt);
+    this.world.update(dt, c, this.player.vel);
+    for (const k of this.world.rocks) if (k.on && Math.hypot(k.pos.x - c.x, k.pos.y - c.y) < k.r + 22) k.pos.y += 40 + k.r;
+    this.ship.position.set(Math.sin(t * 0.5) * 1.5, Math.sin(t * 0.7) * 0.8, 0).add(c);
+    eul.set(Math.sin(t * 0.7) * 0.08, 0, Math.sin(t * 0.5) * 0.25); this.ship.quaternion.setFromEuler(eul);
     this.wing.forEach((w, i) => {
       const s = WING_SLOTS[w.id];
-      w.mesh.position.set(s[0] * 0.8 + Math.sin(t * 0.6 + i) * 1.2, s[1] * 0.6 + Math.sin(t * 0.9 + i * 2) * 0.8, s[2] * 0.5 + 4);
-      w.mesh.rotation.set(0, 0, Math.sin(t * 0.6 + i) * 0.3);
+      w.mesh.position.set(s[0] * 0.42 + Math.sin(t * 0.6 + i) * 1.2, s[1] * 0.4 + Math.sin(t * 0.9 + i * 2) * 0.8, s[2] * 0.25 + 3).add(c);
+      eul.set(0, 0, Math.sin(t * 0.6 + i) * 0.3); w.mesh.quaternion.setFromEuler(eul);
     });
     this.flicker([this.ship, ...this.wing.map(w => w.mesh)]);
     const a = t * 0.12;
-    this.camera.position.set(Math.sin(a) * 16, 4 + Math.sin(t * 0.2) * 2, 12 + Math.cos(a) * 6);
-    this.camera.lookAt(0, 0, -6);
+    this.camera.position.set(Math.sin(a) * 16, 4 + Math.sin(t * 0.2) * 2, 12 + Math.cos(a) * 6).add(c);
+    this.camera.lookAt(c.x, c.y, c.z - 6);
     this.particles.update(dt, 0);
   }
 
-  flicker(ships) {
-    for (const s of ships) for (const f of s.userData.flames) f.scale.setScalar(1.1 + Math.random() * 0.6);
-  }
+  flicker(ships, k = 1) { for (const s of ships) for (const f of s.userData.flames) f.scale.setScalar((1.1 + Math.random() * 0.6) * k); }
 
   updateAfter(dt) {
-    // la caméra continue de filer après la mort / la victoire
-    this.scrollWorld(dt, this.state === 'won' ? W * 1.6 : W * 0.4);
-    this.particles.update(dt, W * 0.4);
-    this.blasts.update(dt, W * 0.4);
+    const P = this.player;
+    this.world.update(dt, this.camera.position, P.vel);
+    this.particles.update(dt, 0); this.blasts.update(dt, 0);
     this.endT -= dt;
     if (this.state === 'won') {
-      const P = this.player;
-      P.pos.z -= dt * (20 + (2 - this.endT) * 30); P.pos.y += dt * 3;
-      this.ship.position.copy(P.pos); this.ship.rotation.set(0.15, 0, 0);
-      this.wing.forEach(w => { if (!w.out) { w.pos.z -= dt * 40; w.mesh.position.copy(w.pos); } });
-      this.flicker([this.ship, ...this.wing.map(w => w.mesh)]);
+      // l'escadrille s'éloigne devant la caméra
+      P.speed += dt * 60; P.pos.addScaledVector(P.fwd, P.speed * dt); this.ship.position.copy(P.pos); this.ship.quaternion.copy(P.q);
+      this.wing.forEach(w => { if (!w.out) { w.pos.addScaledVector(P.fwd, P.speed * 1.05 * dt); w.mesh.position.copy(w.pos); faceDir(w.mesh, P.fwd); } });
+      this.flicker([this.ship, ...this.wing.map(w => w.mesh)], 1.6);
+      this.camera.position.addScaledVector(P.fwd, 20 * dt);
     }
     if (this.endT <= 0 && !this.endSent) { this.endSent = true; this.hooks.onEnd(this.result); }
   }
 
   update(dt) {
-    const P = this.player, m = this.mission;
-    // pause
     if (consume('pause')) { this.hooks.onPause(); return; }
-
-    // --- timeline ---
-    // le temps continue pendant le boss : ses répliques (m1_boss2, m3_reine1…) sont dans la timeline
     this.t += dt;
-    const tl = m.timeline;
-    while (this.evI < tl.length && tl[this.evI].t <= this.t) this.runEvent(tl[this.evI++]);
-    if (this.bossDone) {
-      this.outroT += dt;
-      while (this.outI < m.outro.length && m.outro[this.outI].t <= this.outroT) this.runEvent(m.outro[this.outI++]);
-      if (this.outroT > (m.outro.at(-1)?.t || 0) + 4.5) return this.finish(true);
-    }
-
-    this.scrollWorld(dt);
+    for (let i = this.timers.length - 1; i >= 0; i--) { const k = this.timers[i]; if ((k.t -= dt) <= 0) { this.timers.splice(i, 1); k.f(); } }
     this.updatePlayer(dt);
+    if (this.outroT >= 0) {
+      this.outroT += dt;
+      while (this.outro.length && this.outro[0][0] <= this.outroT) this.hooks.radio(this.outro.shift()[1], 2);
+      if (this.outroT > ((this.mission.outro || []).at(-1)?.[0] || 0) + 4.5) return this.finish(true);
+    } else this.updatePhase(dt);
+    if (this.state !== 'play') return;
+    this.world.update(dt, this.player.pos, this.player.vel);
+    this.updateAllies(dt);
     this.updateWingmen(dt);
     this.updateEnemies(dt);
     this.updateBoss(dt);
+    if (this.state !== 'play') return;
     this.updateBullets(dt);
     this.updatePickups(dt);
     this.updateBombs(dt);
-    this.updateCargos(dt);
-    this.particles.update(dt, W * 0.3);
-    this.blasts.update(dt, W * 0.3);
-
-    // combo
+    this.updateRings(dt);
+    this.particles.update(dt, 0);
+    this.blasts.update(dt, 0);
     if (this.comboT > 0) { this.comboT -= dt; if (this.comboT <= 0) this.combo = 0; }
     this.chat.cd -= dt;
+    if (this.state !== 'play') return;
     this.updateCamera(dt);
     this.updateHud(dt);
   }
 
   // ---------------------------------------------------------------- joueur
+  orient(roll) {
+    const P = this.player;
+    eul.set(P.pitch, P.yaw, 0); P.q.setFromEuler(eul);
+    P.fwd.set(0, 0, -1).applyQuaternion(P.q); P.right.set(1, 0, 0).applyQuaternion(P.q); P.up.set(0, 1, 0).applyQuaternion(P.q);
+    eul.set(P.pitch, P.yaw, P.bank + roll); this.ship.quaternion.setFromEuler(eul);
+    this.ship.position.copy(P.pos);
+  }
+
   updatePlayer(dt) {
-    const P = this.player, B = this.B;
-    pollInput();
+    const P = this.player, L = this.load;
     if (!P.alive) return;
-    let maxV = 26;
-    const analog = input.mode === 'keys' || input.mode === 'stick';
-    if (analog) {
-      tmpV.set(input.ax, input.ay, 0);
-      if (tmpV.lengthSq() > 1) tmpV.normalize();
-      P.vel.x += (tmpV.x * 20 - P.vel.x) * Math.min(1, dt * 9);
-      P.vel.y += (tmpV.y * 20 - P.vel.y) * Math.min(1, dt * 9);
-      P.target.copy(P.pos);
-    } else {
-      if (input.mode === 'mouse') {
-        P.target.set(this.camX + input.mx * B.x * 1.12, input.my * B.y * 1.15, 0);
-      } else {
-        const g = (B.x * 2) / (this.w * 0.5);
-        P.target.x += input.tdx * g; P.target.y -= input.tdy * g * 1.05;
-        input.tdx = input.tdy = 0;
-      }
-      P.target.x = clamp(P.target.x, this.camX - B.x, this.camX + B.x); P.target.y = clamp(P.target.y, -B.y, B.y);
-      const k = input.mode === 'touch' ? 11 : 7;
-      P.vel.x = clamp((P.target.x - P.pos.x) * k, -maxV * 1.2, maxV * 1.2);
-      P.vel.y = clamp((P.target.y - P.pos.y) * k, -maxV * 1.2, maxV * 1.2);
-    }
-    // tonneau
+    readAxes(this.axes);
+    const k = Math.min(1, dt * (input.mode === 'mouse' ? 10 : 7));
+    P.ix += (this.axes.x - P.ix) * k; P.iy += (this.axes.y - P.iy) * k;
     P.rollCd -= dt; P.inv -= dt;
+
+    if (this.mission.solo) this.center.copy(P.pos); // simulateur : pas de limite
+    else if (!this.allies.length && (this.mission.endless || ['waves', 'boss'].includes(this.ph?.type))) { this.center.x += (P.pos.x - this.center.x) * dt * 0.6; this.center.z += (P.pos.z - this.center.z) * dt * 0.6; }
+    // limite de zone : message, puis demi-tour automatique
+    const out = Math.hypot(P.pos.x - this.center.x, P.pos.z - this.center.z), high = P.pos.y - this.center.y;
+    if (out > LIMIT) { if (!this.outWarn) { this.outWarn = true; this.hooks.warn('Limite de la zone de combat'); this.hooks.tip('zone'); } }
+    else if (out < LIMIT - 60) this.outWarn = false;
+    if (out > LIMIT + 90 && !P.auto && !P.ut) { P.auto = true; this.hooks.warn('Pilote automatique : retour au combat'); }
+    if (P.auto) {
+      const want = Math.atan2(-(this.center.x - P.pos.x), -(this.center.z - P.pos.z)), d = wrapA(want - P.yaw);
+      P.ix = clamp(-d * 2, -1.4, 1.4); P.iy = clamp(-P.pitch * 2, -1, 1);
+      if (Math.abs(d) < 0.3) P.auto = false;
+    }
+
+    // demi-tour
+    if (consume('uturn') && !P.ut && !P.auto) {
+      P.ut = { t: 0, y0: P.yaw, p0: P.pitch, dir: P.ix > 0.1 ? -1 : P.ix < -0.1 ? 1 : this.uturnSide() };
+      this.stats.uturns++; sfx.roll();
+    }
+    // boost
+    const wantB = input.boost && !P.tired;
+    P.boosting = wantB && P.boostE > 0;
+    if (P.boosting) { P.boostE = Math.max(0, P.boostE - dt / (2.8 * L.boost)); this.stats.boostT += dt; if (P.boostE === 0) P.tired = true; }
+    else { P.boostE = Math.min(1, P.boostE + dt / 5); if (P.boostE > 0.25 && !input.boost || P.boostE > 0.6) P.tired = false; }
+    if (P.boosting && !this.wasB) sfx.boost(); this.wasB = P.boosting;
+    const cruise = CRUISE * (0.6 + 0.4 * L.engine);
+    P.speed += ((P.boosting ? BOOST * (0.6 + 0.4 * L.engine) : cruise) - P.speed) * Math.min(1, dt * (P.boosting ? 4 : 1.8));
+
+    if (P.ut) {
+      const u = P.ut; u.t += dt; const f = Math.min(1, u.t / UTURN_T), e = f * f * (3 - 2 * f);
+      P.yaw = u.y0 + u.dir * Math.PI * e; P.pitch = u.p0 * (1 - e);
+      P.bank += (u.dir * 1.15 * Math.sin(f * Math.PI) - P.bank) * Math.min(1, dt * 10);
+      if (f >= 1) { P.ut = null; P.yaw = wrapA(P.yaw); }
+    } else {
+      const t = P.boosting ? 0.72 : 1;
+      P.yaw = wrapA(P.yaw - P.ix * TURN * L.engine * t * dt);
+      P.pitch = clamp(P.pitch + P.iy * PITCH * L.engine * t * dt, -MAXP, MAXP);
+      if (Math.abs(P.iy) < 0.08) P.pitch *= Math.exp(-dt * 0.55); // retour doux à l'horizontale
+      if (high > 130 && P.pitch > -0.3) P.pitch -= dt * 1.3; if (high < -130 && P.pitch < 0.3) P.pitch += dt * 1.3;
+      P.bank += (-P.ix * 0.62 - P.bank) * Math.min(1, dt * 7);
+    }
+    // tonneau : esquive latérale, les tirs rebondissent
     if (consume('roll') && P.rollCd <= 0) {
-      P.roll = 0.55; P.rollCd = 1.1; P.rollDir = P.vel.x >= 0 ? -1 : 1;
-      sfx.roll();
+      P.roll = ROLL_T; P.rollCd = 1.05; P.rollDir = P.ix < -0.05 ? 1 : P.ix > 0.05 ? -1 : Math.random() < 0.5 ? 1 : -1;
+      this.stats.rolls++; sfx.roll();
     }
-    if (P.roll > 0) {
-      P.roll -= dt;
-      const push = (P.vel.x === 0 ? -P.rollDir : Math.sign(P.vel.x)) * 14;
-      if (analog) P.vel.x += push * dt * 8; else P.target.x = clamp(P.target.x + push * dt, this.camX - B.x, this.camX + B.x);
-    }
-    // --- virage : pousser contre le bord fait tourner tout le couloir ---
-    const rel = P.pos.x - this.camX, dir = Math.sign(rel);
-    const pushing = analog ? (Math.sign(input.ax) === dir && Math.abs(input.ax) > 0.45)
-      : input.mode === 'mouse' ? Math.abs(input.mx) > 0.78 && Math.sign(input.mx) === dir
-      : input.touchCount > 0;
-    const edge = clamp((Math.abs(rel) - B.x * 0.6) / (B.x * 0.4), 0, 1);
-    const want = pushing ? dir * 24 * edge : 0;
-    this.camV += (want - this.camV) * Math.min(1, dt * 4);
-    const dx = this.camV * dt;
-    this.camX += dx; P.pos.x += dx; P.target.x += dx;
-    P.pos.x = clamp(P.pos.x + P.vel.x * dt, this.camX - B.x, this.camX + B.x);
-    P.pos.y = clamp(P.pos.y + P.vel.y * dt, -B.y, B.y);
+    if (P.roll > 0) P.roll -= dt;
+    P.strafe += ((P.roll > 0 ? -P.rollDir * 42 : 0) - P.strafe) * Math.min(1, dt * 12);
+    const rollA = P.roll > 0 ? (1 - P.roll / ROLL_T) * Math.PI * 2 * P.rollDir : 0;
+    this.rollA = rollA;
+    this.orient(rollA);
+    P.vel.copy(P.fwd).multiplyScalar(P.speed).addScaledVector(P.right, P.strafe);
+    P.pos.addScaledVector(P.vel, dt); this.ship.position.copy(P.pos);
+    this.collideWorld();
+
+    // auto-réparation
+    P.regenT += dt;
+    if (L.regen && P.regenT > 5 && P.shield < P.max) P.shield = Math.min(P.max, P.shield + L.regen * dt);
 
     const s = this.ship;
-    s.position.copy(P.pos);
-    const rollA = P.roll > 0 ? (1 - P.roll / 0.55) * Math.PI * 2 * P.rollDir : 0;
-    s.rotation.set(P.vel.y * 0.022, -P.vel.x * 0.012 - this.camV * 0.018, -P.vel.x * 0.035 - this.camV * 0.03 + rollA);
-    this.flicker([s]);
-    s.visible = this.view === 'cockpit' ? false : P.inv > 0 && P.inv < 5 && P.roll <= 0 ? Math.floor(P.inv * 14) % 2 === 0 : true;
-    // traînée moteur
+    s.visible = this.view !== 'cockpit' && !(P.inv > 0 && P.inv < 5 && P.roll <= 0 && Math.floor(P.inv * 14) % 2 === 0);
+    this.flicker([s], P.boosting ? 2.1 : 1);
     if (this.view !== 'cockpit' && Math.random() < 0.8) {
-      this.particles.emit(P.pos.x + rand(-0.4, 0.4), P.pos.y - 0.1, 2.4, 0, 0, W * 0.5, this.col(0xff8a2a), 1.1, 0.25, 0);
+      v1.copy(P.pos).addScaledVector(P.fwd, -2.6);
+      this.particles.emit(v1.x + rand(-0.4, 0.4), v1.y, v1.z + rand(-0.4, 0.4), P.vel.x * 0.5, P.vel.y * 0.5, P.vel.z * 0.5, this.col(P.boosting ? 0x60d0ff : 0xff8a2a), P.boosting ? 2 : 1.1, 0.25, 0);
     }
-
-    // tir
+    this.updateAim();
     P.fireCd -= dt;
-    const firing = input.fire || input.autoFire;
-    if (firing && P.fireCd <= 0) { this.firePlayer(); P.fireCd = 0.1; }
-    if (consume('bomb')) this.fireBomb();
+    if ((input.fire || input.autoFire) && P.fireCd <= 0) { this.firePlayer(); P.fireCd = L.weapon.cd; }
+    if (consume('bomb')) this.fireSecondary();
+  }
+
+  // le demi-tour part du côté où se trouve le plus d'ennemis
+  uturnSide() {
+    let s = 0; for (const e of this.enemies) if (e.alive) s += v1.subVectors(e.pos, this.player.pos).dot(this.player.right) > 0 ? 1 : -1;
+    return s > 0 ? -1 : 1;
+  }
+
+  collideWorld() {
+    const P = this.player;
+    for (const k of this.world.rocks) {
+      if (!k.on || k.vis < 1) continue;
+      const d = k.pos.distanceTo(P.pos), m = k.r * 0.95 + 1.2;
+      if (d < m) {
+        v1.subVectors(P.pos, k.pos).normalize(); P.pos.addScaledVector(v1, m - d + 0.5);
+        if (this.hurtPlayer(12, 'rock')) this.damageRock(k, 6);
+      }
+    }
+    for (const a of this.allies) if (a.alive) {
+      const z = clamp(P.pos.z, a.pos.z - a.half, a.pos.z + a.half); v1.set(a.pos.x, a.pos.y, z);
+      const d = v1.distanceTo(P.pos), m = a.r + 1.5;
+      if (d < m) { v2.subVectors(P.pos, v1).normalize(); P.pos.addScaledVector(v2, m - d); }
+    }
+    this.collideBoss?.();
+    this.ship.position.copy(P.pos);
   }
 
   col(hex) { return this.cache[hex] || (this.cache[hex] = new THREE.Color(hex)); }
 
-  aimDir(from) {
-    // assistance de visée : vise l'ennemi le plus proche de l'axe
-    let best = null, bestCos = 0.982;
-    const test = (p, bonus = 0) => {
-      const dz = p.z - from.z;
-      if (dz > (bonus ? -3 : -8) || dz < -200) return;
-      tmpV2.subVectors(p, from).normalize();
-      const c = -tmpV2.z + bonus;
-      if (c > bestCos) { bestCos = c; best = p; }
+  // ---------------------------------------------------------------- visée
+  // this.aimBase : direction du viseur. this.lock : cible verrouillée la plus proche de l'axe.
+  updateAim() {
+    const P = this.player, b = this.aimBase || (this.aimBase = new THREE.Vector3());
+    if (input.mode === 'mouse') {
+      const tf = Math.tan(this.camera.fov * Math.PI / 360);
+      b.set(input.mx * tf * this.camera.aspect, input.my * tf, -1).applyQuaternion(this.camera.quaternion).normalize();
+      if (this.view !== 'cockpit') b.multiplyScalar(170).add(this.camera.position).sub(P.pos).normalize();
+    } else b.set(P.ix * 0.17, P.iy * 0.13, -1).normalize().applyQuaternion(P.q);
+    let best = null, bestS = Math.cos((this.mobile ? 13 : input.mode === 'mouse' ? 8 : 11) * Math.PI / 180);
+    const S = this.load.weapon.speed;
+    const test = (o, pos, vel, r) => {
+      v1.subVectors(pos, P.pos); const d = v1.length(); if (d > 240 || d < 1) return;
+      const c = v1.dot(b) / d + Math.min(0.02, r / d * 0.12) - d * 0.00002;
+      if (c > bestS) { bestS = c; best = { o, pos, d, r, lead: v3.copy(pos).addScaledVector(vel, d / (S + P.speed)).clone() }; }
     };
-    // les dards qui collent un ailier sont tout près : cône plus large pour pouvoir les sauver
-    for (const e of this.enemies) if (e.alive) test(e.pos, e.ai === 'tail' ? 0.07 : 0);
-    if (this.boss && this.boss.entered) for (const p of this.boss.parts) if (p.alive && (!p.core || this.boss.exposed)) test(p.wp);
-    this.locked = !!best;
-    if (best) return tmpV3.subVectors(best, from).normalize();
-    return tmpV3.set(this.player.vel.x * 0.004 + this.camV * 0.012, this.player.vel.y * 0.004, -1).normalize();
+    for (const e of this.enemies) if (e.alive) test(e, e.pos, e.vel, e.r);
+    if (this.boss?.entered) for (const p of this.boss.parts) if (p.alive && (!p.core || this.boss.exposed)) test(p, p.wp, this.boss.vel, p.r);
+    this.lock = best;
+    this.aim = this.aim || new THREE.Vector3();
+    if (best) this.aim.subVectors(best.lead, P.pos).normalize(); else this.aim.copy(b);
   }
 
   firePlayer() {
-    const P = this.player;
-    const dir = this.aimDir(P.pos).clone();
-    const guns = P.weapon === 1 ? [[0, 0.1, 0]] : P.weapon === 2 ? [[-1.1, -0.15, 0], [1.1, -0.15, 0]] : [[-1.1, -0.15, 0], [1.1, -0.15, 0], [-0.6, 0, -0.07], [0.6, 0, 0.07]];
-    for (const g of guns) {
-      const d = dir.clone();
-      if (g[2]) d.x += g[2], d.normalize();
-      this.spawnPB(tmpV.set(P.pos.x + g[0], P.pos.y + g[1] - (this.view === 'cockpit' ? 0.55 : 0), P.pos.z - 2), d, 'player', 1);
+    const P = this.player, L = this.load, w = L.weapon, T = P.tier;
+    let guns; // [décalage latéral, écart angulaire]
+    if (w.id === 'eventail') guns = Array.from({ length: 3 + T * 2 }, (_, i) => [0, (i - (2 + T * 2) / 2) * 0.055]);
+    else if (w.id === 'plasma') guns = T === 1 ? [[0, 0]] : T === 2 ? [[-1.3, 0], [1.3, 0]] : [[0, 0], [-1.8, -0.03], [1.8, 0.03]];
+    else guns = T === 1 ? [[this.altGun = -(this.altGun || 1.1), 0]] : T === 2 ? [[-1.1, 0], [1.1, 0]] : [[-1.1, 0], [1.1, 0], [-0.6, -0.06], [0.6, 0.06]];
+    const mult = L.power * (w.id === 'plasma' && T > 1 ? 0.72 : 1);
+    for (const [ox, an] of guns) {
+      v2.copy(this.aim); if (an) v2.addScaledVector(P.right, an).normalize();
+      v3.copy(P.pos).addScaledVector(P.fwd, 2).addScaledVector(P.right, ox).addScaledVector(P.up, this.view === 'cockpit' ? -0.6 : -0.1);
+      const b = this.spawnPB(v3, v2, 'player', w.dmg * mult, w.speed + P.speed);
+      if (b) { b.life = w.life || 0.85; b.homing = w.homing && this.lock ? { o: this.lock.o, k: w.homing } : null; b.pierce = !!w.pierce; b.hitSet = w.pierce ? new Set() : null; b.m.scale.set(w.size, w.size, w.size > 2 ? 1 : 1); b.gl.material.color.set(w.color); }
       this.stats.shots++;
     }
-    sfx.laser(P.weapon);
+    sfx.laser(w.id === 'plasma' ? 4 : T);
   }
 
-  spawnPB(pos, dir, owner, dmg) {
-    const b = this.pb.find(b => !b.on); if (!b) return;
-    b.on = true; b.owner = owner; b.dmg = dmg; b.life = 0.9;
+  spawnPB(pos, dir, owner, dmg, speed = 230) {
+    const b = this.pb.find(b => !b.on); if (!b) return null;
+    Object.assign(b, { on: true, owner, dmg, life: 0.8, homing: null, pierce: false, hitSet: null });
     b.m.material = this.pbMats[owner]; b.gl.material.color.set(owner === 'player' ? 0x38e8ff : WING_COLORS[owner]);
-    b.m.position.copy(pos); b.prev.copy(pos);
-    b.vel.copy(dir).multiplyScalar(owner === 'player' ? PB_SPEED : 200);
+    b.m.position.copy(pos); b.prev.copy(pos); b.m.scale.setScalar(1);
+    b.vel.copy(dir).multiplyScalar(speed);
     b.m.lookAt(pos.x + dir.x, pos.y + dir.y, pos.z + dir.z);
     b.m.visible = true;
+    return b;
   }
 
-  fireBomb() {
-    const P = this.player;
-    if (P.bombs <= 0 || !P.alive) return;
-    P.bombs--;
-    const m = M.glowSprite(0xffd080, 4); const core = M.glowSprite(0xffffff, 1.6); m.add(core);
-    m.position.copy(P.pos); this.scene.add(m);
-    this.bombs.push({ m, vel: new THREE.Vector3(0, 0, -115), t: 0 });
-    sfx.bomb();
+  // ---------------------------------------------------------------- arme secondaire
+  fireSecondary() {
+    const P = this.player, id = this.load.secondary.id;
+    if (!P.alive) return;
+    if (P.bombs <= 0) { sfx.click(); return; }
+    P.bombs--; this.stats.bombs++;
+    if (id === 'onde') {
+      this.blasts.spawn(P.pos, 0x8ff4ff, 13, this.camera); this.blasts.spawn(P.pos, 0xffffff, 8, this.camera);
+      this.flash(); sfx.big(); this.shake = 1; this.areaHit(P.pos, 75, 9);
+    } else if (id === 'essaim') {
+      const list = [...this.enemies.filter(e => e.alive && v1.subVectors(e.pos, P.pos).dot(P.fwd) > -20 && e.pos.distanceTo(P.pos) < 220).sort((a, b) => a.pos.distanceTo(P.pos) - b.pos.distanceTo(P.pos))];
+      if (this.boss?.entered) list.unshift(...this.boss.parts.filter(p => p.alive && (!p.core || this.boss.exposed)).map(p => p));
+      for (let i = 0; i < 6; i++) this.after(i * 0.07, () => {
+        const m = M.glowSprite(0xffb050, 2.2); m.add(M.glowSprite(0xffffff, 0.5)); m.position.copy(P.pos); this.scene.add(m);
+        this.bombs.push({ m, missile: true, t: 0, tgt: list.length ? list[i % list.length] : null, vel: P.fwd.clone().multiplyScalar(P.speed + 50).addScaledVector(P.right, (i % 2 ? 1 : -1) * rand(20, 45)).addScaledVector(P.up, rand(5, 35)) });
+        sfx.wingLaser();
+      });
+      sfx.bomb();
+    } else {
+      const m = M.glowSprite(0xffd080, 4); m.add(M.glowSprite(0xffffff, 0.4)); m.position.copy(P.pos); this.scene.add(m);
+      this.bombs.push({ m, t: 0, vel: this.aim.clone().multiplyScalar(165 + P.speed), tgt: this.lock?.o });
+      sfx.bomb();
+    }
     if (Math.random() < 0.4) this.chatter(pick(['bomb_etincelle', 'bomb_boulon']), 'bomb', 20);
   }
 
   updateBombs(dt) {
     for (let i = this.bombs.length - 1; i >= 0; i--) {
-      const b = this.bombs[i];
-      b.t += dt; b.m.position.addScaledVector(b.vel, dt);
-      b.m.scale.setScalar(4 + Math.sin(b.t * 40));
-      this.particles.emit(b.m.position.x, b.m.position.y, b.m.position.z + 1, rand(-2, 2), rand(-2, 2), 30, this.col(0xffb050), 1.6, 0.4);
-      let boom = b.m.position.z < -70;
-      if (!boom) for (const e of this.enemies) if (e.alive && e.pos.distanceTo(b.m.position) < e.r + 2) { boom = true; break; }
-      if (!boom && this.boss?.entered) for (const p of this.boss.parts) if (p.alive && p.wp.distanceTo(b.m.position) < p.r + 2) { boom = true; break; }
-      if (boom) { this.detonate(b.m.position.clone()); this.scene.remove(b.m); this.bombs.splice(i, 1); }
+      const b = this.bombs[i], p = b.m.position, prev = v4.copy(p);
+      b.t += dt;
+      const tp = b.tgt?.alive ? b.tgt.wp || b.tgt.pos : null;
+      if (tp) { const s = b.missile ? 150 : b.vel.length(); v1.subVectors(tp, p).normalize().multiplyScalar(s); b.vel.lerp(v1, Math.min(1, dt * (b.missile ? 5 : 2))); }
+      p.addScaledVector(b.vel, dt);
+      b.m.scale.setScalar(b.missile ? 2.2 : 4 + Math.sin(b.t * 40));
+      this.particles.emit(p.x, p.y, p.z, rand(-2, 2), rand(-2, 2), rand(-2, 2), this.col(0xffb050), b.missile ? 1.2 : 1.6, 0.4);
+      let boom = b.t > (b.missile ? 2.6 : 1.1);
+      const q = p.clone(); const near = (c, r) => segHit(prev, q, c, r);
+      if (!boom) for (const e of this.enemies) if (e.alive && near(e.pos, e.r + 2)) { boom = true; break; }
+      if (!boom && this.boss?.entered) for (const k of this.boss.parts) if (k.alive && near(k.wp, k.r + 2)) { boom = true; break; }
+      if (boom) {
+        if (b.missile) { this.areaHit(p, 9, 9, false); this.explosion(p, 0xffb050, 1); }
+        else this.detonate(p.clone());
+        this.scene.remove(b.m); this.bombs.splice(i, 1);
+      }
     }
   }
 
   detonate(p) {
-    const R = 28;
-    this.particles.burst(p, 0xffd080, 140, 40, 4, 1.2);
-    this.particles.burst(p, 0xffffff, 60, 25, 3, 0.6);
-    this.blasts.spawn(p, 0xffd080, 4, this.camera);
-    this.blasts.spawn(p, 0xffffff, 2.5, this.camera);
-    sfx.big(); this.shake = Math.max(this.shake, 1.2);
-    this.ui.flash.classList.remove('go'); void this.ui.flash.offsetWidth; this.ui.flash.classList.add('go');
-    for (const e of this.enemies) if (e.alive && e.pos.distanceTo(p) < R) this.killEnemy(e, true);
-    if (this.boss?.entered) for (const part of this.boss.parts) if (part.alive && part.wp.distanceTo(p) < R + part.r) this.hitPart(part, 12);
-    for (const b of this.eb) if (b.on && b.m.position.distanceTo(p) < R + 6) { b.on = false; b.m.visible = false; }
+    this.particles.burst(p, 0xffd080, 140, 48, 5, 1.2); this.particles.burst(p, 0xffffff, 60, 28, 4, 0.6);
+    this.blasts.spawn(p, 0xffd080, 6, this.camera); this.blasts.spawn(p, 0xffffff, 3.5, this.camera);
+    sfx.big(); this.shake = Math.max(this.shake, 1.1); this.flash();
+    this.areaHit(p, 42, 16);
+  }
+  areaHit(p, R, dmg, clear = true) {
+    const k = this.load.power;
+    for (const e of [...this.enemies]) if (e.alive && e.pos.distanceTo(p) < R + e.r) { e.hp -= dmg * k; e.hitT = 0.1; if (e.hp <= 0) this.killEnemy(e, true); }
+    if (this.boss?.entered) for (const part of this.boss.parts) if (part.alive && part.wp.distanceTo(p) < R + part.r) this.hitPart(part, dmg * 0.8 * k);
+    for (const r of this.world.rocks) if (r.on && r.vis === 1 && r.pos.distanceTo(p) < R * 0.6 + r.r) this.damageRock(r, dmg);
+    if (clear) for (const b of this.eb) if (b.on && b.m.position.distanceTo(p) < R + 10) { b.on = false; b.m.visible = false; }
+  }
+  flash() { const f = this.ui.flash; f.classList.remove('go'); void f.offsetWidth; f.classList.add('go'); }
+
+  damageRock(k, n) {
+    k.hp -= n;
+    if (k.hp > 0) return false;
+    this.explosion(k.pos, 0xc0a080, Math.min(2.4, k.r / 4));
+    if (Math.random() < 0.3) this.dropGem(k.pos, 5);
+    this.world.recycle(k, this.player.pos);
+    return true;
   }
 
   // ---------------------------------------------------------------- dégâts joueur
   hurtPlayer(n, src) {
     const P = this.player;
-    if (!P.alive || P.inv > 0 || this.bossDone) return false;
-    if (P.roll > 0 && src === 'bullet') return false;
-    P.shield -= n; this.stats.damage += n;
-    P.inv = 0.7; this.shake = Math.max(this.shake, 0.6); this.dmgFlash = 1;
+    if (!P.alive || P.inv > 0 || this.outroT >= 0) return false;
+    if ((P.roll > 0 || P.ut) && src === 'bullet') return false;
+    P.shield -= n; this.stats.damage += n; (this.stats.by ||= {})[src] = (this.stats.by[src] || 0) + n; P.regenT = 0;
+    if (this.mission.solo) P.shield = Math.max(25, P.shield); // l'entraînement ne se perd pas
+    P.inv = src === 'bullet' ? 0.35 : 0.8; this.shake = Math.max(this.shake, src === 'bullet' ? 0.45 : 0.8); this.dmgFlash = 1;
     sfx.hurt();
     this.particles.burst(P.pos, 0x8ff4ff, 20, 18, 1.4, 0.4);
-    if (P.shield < 50 && !this.chat.hurt) { this.chat.hurt = true; this.chatter(pick(['hurt_roc', 'hurt_boulon']), 'hurt', 0, true); }
-    if (P.shield < 25 && this.t > this.chat.lowT) { this.chat.lowT = this.t + 25; this.chatter(pick(['low_varga', 'low_etincelle']), 'low', 0, true); }
+    this.hooks.tip('esquive');
+    if (this.mission.solo) return true;
+    const f = P.shield / P.max;
+    if (f < 0.5 && !this.chat.hurt) { this.chat.hurt = true; this.chatter(pick(['hurt_roc', 'hurt_boulon']), 'hurt', 0, true); }
+    if (f < 0.28) { this.hooks.tip('bouclier'); if (this.t > this.chat.lowT) { this.chat.lowT = this.t + 25; this.chatter(pick(['low_varga', 'low_etincelle']), 'low', 0, true); } }
     if (P.shield <= 0) this.playerDie();
     return true;
   }
 
   playerDie() {
     const P = this.player;
-    P.alive = false; P.shield = 0;
-    this.ship.visible = false;
-    this.explosion(P.pos, 0x8ff4ff, 2.5);
-    this.explosion(P.pos, 0xff8a2a, 2);
-    sfx.big();
-    this.finish(false);
+    P.alive = false; P.shield = 0; this.ship.visible = false;
+    this.explosion(P.pos, 0x8ff4ff, 2.5); this.explosion(P.pos, 0xff8a2a, 2);
+    sfx.big(); this.finish(false);
   }
 
-  finish(win) {
+  finish(win, reason) {
     const s = this.stats, m = this.mission;
     const acc = s.shots ? Math.min(1, s.hits / s.shots) : 0;
-    const out = this.wing.filter(w => w.out).length;
-    let bonus = 0;
-    if (win) bonus = Math.round(this.player.shield * 100 + (3 - out) * 3000 + s.saved * 2000 + (this.cargos.filter(c => c.alive).length * 4000));
-    const total = s.score + bonus;
-    const rank = !win ? '—' : total >= m.ranks[0] ? 'S' : total >= m.ranks[1] ? 'A' : total >= m.ranks[2] ? 'B' : 'C';
-    this.result = { win, mission: m, score: s.score, bonus, total, kills: s.kills, acc, saved: s.saved, dangers: s.dangers, out, rank, reachedBoss: this.reachedBoss, cargos: this.cargos.filter(c => c.alive).length, maxCombo: s.maxCombo };
+    const out = m.solo ? 0 : this.wing.filter(w => w.out).length, allies = this.allies.filter(c => c.alive).length;
+    const bonus = win ? Math.round(this.player.shield / this.player.max * 10000 + (3 - out) * 3000 + s.saved * 2000 + this.allies.reduce((n, c) => n + (c.alive ? 4000 * c.hp / c.max : 0), 0)) : 0;
+    const total = s.score + bonus, R = m.ranks || [1e9, 1e9, 1e9];
+    const rank = !win ? '—' : total >= R[0] ? 'S' : total >= R[1] ? 'A' : total >= R[2] ? 'B' : 'C';
+    const credits = Math.round(total / (win ? 110 : 160)) + s.gems;
+    this.result = { win, reason, mission: m, score: s.score, bonus, total, kills: s.kills, acc, saved: s.saved, dangers: s.dangers, out, rank, phase: this.phI, allies, credits, gems: s.gems, maxCombo: s.maxCombo };
     this.state = win ? 'won' : 'dead';
-    this.endT = win ? 2.2 : 2.6; this.endSent = false;
-    this.ui.bossBar.classList.remove('show');
-    this.ui.markers.innerHTML = '';
-    this.lasers.forEach(l => { l.on = false; l.m.visible = false; });
-    if (win) { playMusic('win'); this.ship.visible = true; if (this.view === 'cockpit') this.player.pos.add(tmpV.set(0, -1, -5)); }
-  }
-
-  // ---------------------------------------------------------------- événements
-  runEvent(ev) {
-    if (ev.type === 'radio') this.hooks.radio(ev.id, 2);
-    else if (ev.type === 'wave') this.spawnWave(ev);
-    else if (ev.type === 'danger') this.startDanger(ev.who);
-    else if (ev.type === 'boss') this.spawnBoss(ev.boss);
-  }
-
-  acquire(kind, r = 1) {
-    const pool = this.pool[kind];
-    let mesh = pool.pop();
-    if (!mesh) mesh = kind === 'rock' ? M.makeAsteroid(1) : ENEMY[kind].make();
-    mesh.scale.setScalar(kind === 'rock' ? r : SCALE[kind] || 1);
-    mesh.visible = true; this.scene.add(mesh);
-    return mesh;
-  }
-  releaseEnemy(e) { e.mesh.visible = false; this.scene.remove(e.mesh); this.pool[e.kind].push(e.mesh); }
-
-  addEnemy(kind, pos, ai, extra = {}) {
-    const d = ENEMY[kind] || { hp: 6, r: 3, score: 150, fire: 0 };
-    const diff = 1 + (this.mission.id - 1) * 0.25;
-    const e = {
-      kind, ai, alive: true, t: 0, hp: d.hp, r: d.r, score: d.score,
-      fire: d.fire * diff, pos: pos.clone(), base: pos.clone(), vz: W, ph: rand(0, 6.28),
-      mesh: null, target: null, ...extra,
-    };
-    e.mesh = this.acquire(kind, extra.size || 1);
-    e.mesh.position.copy(e.pos);
-    this.enemies.push(e);
-    return e;
-  }
-
-  // Les vagues apparaissent devant la direction actuelle ; « side » les place sur un flanc.
-  spawnWave(ev) {
-    const before = this.enemies.length;
-    this.spawnWaveCore(ev);
-    const side = ev.side === 'left' ? -1 : ev.side === 'right' ? 1 : 0;
-    const off = this.camX + side * 58;
-    for (let i = before; i < this.enemies.length; i++) {
-      const e = this.enemies[i];
-      e.pos.x += off; e.base.x += off; if (e.cx !== undefined) e.cx += off;
-      if (side) e.flank = true;
-    }
-    if (side) { this.hooks.warn(side < 0 ? '◀ Contacts à gauche' : 'Contacts à droite ▶'); this.hooks.radio(side < 0 ? 'flank_left' : 'flank_right', 2); }
-  }
-
-  spawnWaveCore(ev) {
-    const B = this.B, n = ev.n || 5, z0 = -190;
-    const tgt = ev.target === 'cargo';
-    const opt = (o) => Object.assign({ cargoBias: tgt }, o);
-    const P = this.player.pos;
-    switch (ev.pattern) {
-      case 'v': {
-        const cx = rand(-B.x * 0.5, B.x * 0.5), cy = rand(-2, B.y * 0.6);
-        for (let i = 0; i < n; i++) {
-          const k = i - (n - 1) / 2;
-          this.addEnemy('shard', tmpV.set(cx + k * 2.8, cy - Math.abs(k) * 0.4, z0 - Math.abs(k) * 5), 'fly',
-            opt({ wx: 1.2, wfx: 1.5, wy: 0.6, wfy: 2, vz: W * 1.05 }));
-        }
-        break;
-      }
-      case 'line': {
-        const y = ev.y ?? rand(-3, 3);
-        for (let i = 0; i < n; i++) {
-          const x = -B.x + (2 * B.x * i) / Math.max(1, n - 1);
-          this.addEnemy('shard', tmpV.set(x, y, z0 - i * 3), 'fly', opt({ wy: 2.5, wfy: 2.2, ph: i * 0.6, vz: W }));
-        }
-        break;
-      }
-      case 'sine': {
-        const x = ev.x ?? 0;
-        for (let i = 0; i < n; i++)
-          this.addEnemy('shard', tmpV.set(x, rand(-1, 2), z0 - i * 7), 'fly', opt({ wx: B.x * 0.55, wfx: 1.7, wy: 2, wfy: 1.1, ph: i * 0.55, vz: W * 1.1 }));
-        break;
-      }
-      case 'circle': {
-        const cx = rand(-B.x * 0.4, B.x * 0.4), cy = rand(-B.y * 0.3, B.y * 0.4);
-        for (let i = 0; i < n; i++)
-          this.addEnemy('shard', tmpV.set(cx, cy, z0), 'ring', opt({ cx, cy, rr: 5.5, ang: (i / n) * Math.PI * 2, w: 1.4, vz: W * 0.95 }));
-        break;
-      }
-      case 'swarm': {
-        for (let i = 0; i < n; i++)
-          this.addEnemy('shard', tmpV.set(rand(-B.x * 1.1, B.x * 1.1), rand(-B.y, B.y), z0 - rand(0, 70)),
-            Math.random() < 0.3 ? 'hover' : 'fly', opt({ wx: rand(0, 2), wfx: rand(1, 3), wy: rand(0, 2), wfy: rand(1, 3), vz: W * rand(0.9, 1.25), zStop: rand(-50, -30), hold: rand(3, 6) }));
-        break;
-      }
-      case 'hover': {
-        for (let i = 0; i < n; i++)
-          this.addEnemy('shard', tmpV.set(rand(-B.x, B.x), rand(-B.y * 0.8, B.y), z0 - i * 6), 'hover',
-            opt({ zStop: rand(-48, -28), hold: rand(4.5, 7), fireMul: 3.2, vz: W * 1.2 }));
-        break;
-      }
-      case 'darts': {
-        this.hooks.warn('Contact arrière');
-        for (let i = 0; i < n; i++)
-          this.addEnemy('dart', tmpV.set(rand(-B.x, B.x), rand(-B.y, B.y), 26 + i * 6), 'pass', opt({ zStop: rand(-48, -34), hold: rand(3, 5) }));
-        break;
-      }
-      case 'pods': {
-        for (let i = 0; i < n; i++)
-          this.addEnemy('pod', tmpV.set(n === 1 ? 0 : -B.x * 0.6 + (1.2 * B.x * i) / (n - 1), rand(-1, B.y * 0.6), z0 - i * 10), 'pod', opt({ zStop: rand(-70, -58), hold: 12, spawnT: 1.5 }));
-        break;
-      }
-      case 'mines': {
-        for (let i = 0; i < n; i++)
-          this.addEnemy('mine', tmpV.set(rand(-B.x, B.x), rand(-B.y, B.y), z0 - i * 14), 'drift', opt({ vz: W * 0.85 }));
-        break;
-      }
-      case 'asteroids': {
-        for (let i = 0; i < n; i++) {
-          const s = rand(1.0, 1.4);
-          this.addEnemy('rock', tmpV.set(rand(-B.x, B.x), rand(-B.y, B.y), z0 - i * 12), 'drift',
-            { size: s * 2.6, hp: 6, r: s * 2.6, score: 150, vz: W * 0.9, big: true, spin: new THREE.Vector3(rand(-1, 1), rand(-1, 1), rand(-1, 1)) });
-        }
-        break;
-      }
-    }
-  }
-
-  // ---------------------------------------------------------------- ennemis
-  updateEnemies(dt) {
-    const P = this.player;
-    for (let i = this.enemies.length - 1; i >= 0; i--) {
-      const e = this.enemies[i];
-      if (!e.alive) { this.releaseEnemy(e); this.enemies.splice(i, 1); continue; }
-      e.t += dt;
-      const t = e.t;
-      switch (e.ai) {
-        case 'fly':
-          e.base.z += e.vz * dt * (e.base.z > -85 ? 0.5 : 1); // ralentissent à portée de tir
-          e.pos.set(e.base.x + (e.wx || 0) * Math.sin((e.wfx || 1) * t + e.ph), e.base.y + (e.wy || 0) * Math.sin((e.wfy || 1) * t + e.ph * 1.3), e.base.z);
-          break;
-        case 'ring':
-          e.base.z += e.vz * dt * (e.base.z > -85 ? 0.5 : 1); e.ang += e.w * dt;
-          e.pos.set(e.cx + Math.cos(e.ang) * e.rr, e.cy + Math.sin(e.ang) * e.rr, e.base.z);
-          break;
-        case 'hover':
-          if (!e.phase) { e.base.z += e.vz * dt; if (e.base.z >= e.zStop) { e.phase = 1; e.ht = 0; } }
-          else if (e.phase === 1) { e.ht += dt; if (e.ht > e.hold) { e.phase = 2; e.exit = Math.random() < 0.5 ? 'up' : 'rush'; } }
-          else { if (e.exit === 'up') { e.base.y += 25 * dt; e.base.z -= 15 * dt; if (e.base.y > 30) e.alive = false; } else e.base.z += W * 1.6 * dt; }
-          e.pos.set(e.base.x + Math.sin(t * 1.3 + e.ph) * 3, e.base.y + Math.sin(t * 1.9 + e.ph) * 1.6, e.base.z);
-          break;
-        case 'pass':
-          if (!e.phase) {
-            e.base.z -= 85 * dt;
-            if (e.base.z <= e.zStop) { e.phase = 1; e.ht = 0; }
-          } else if (e.phase === 1) {
-            e.ht += dt;
-            e.base.x += (P.pos.x - e.base.x) * dt * 0.6; e.base.y += (P.pos.y - e.base.y) * dt * 0.6;
-            if (e.ht > e.hold) e.phase = 2;
-          } else e.base.z += W * 1.5 * dt;
-          e.pos.set(e.base.x + Math.sin(t * 2 + e.ph) * 2, e.base.y + Math.cos(t * 1.7) * 1.2, e.base.z);
-          break;
-        case 'pod':
-          if (!e.phase) { e.base.z += e.vz * 0.8 * dt; if (e.base.z >= e.zStop) { e.phase = 1; e.ht = 0; } }
-          else if (e.phase === 1) {
-            e.ht += dt; e.spawnT -= dt;
-            if (e.spawnT <= 0 && this.enemies.length < 70) {
-              e.spawnT = 2.6;
-              for (let k = 0; k < 3; k++) {
-                const c = this.addEnemy('shard', e.pos, 'fly', { wx: rand(1, 3), wfx: 2, wy: rand(1, 2), wfy: 2.4, vz: W * 0.9, cargoBias: e.cargoBias });
-                c.base.x += rand(-3, 3); c.base.y += rand(-3, 3);
-              }
-            }
-            if (e.ht > e.hold) e.phase = 2;
-          } else e.base.y += 20 * dt, e.base.z -= 10 * dt, e.base.y > 35 && (e.alive = false);
-          e.pos.set(e.base.x + Math.sin(t * 0.7) * 2, e.base.y + Math.sin(t) * 1, e.base.z);
-          e.mesh.userData.spin.rotation.y += dt * 0.6;
-          e.mesh.userData.glow.material.opacity = 0.4 + Math.sin(t * 5) * 0.2;
-          break;
-        case 'drift':
-          e.base.z += e.vz * dt;
-          if (e.dv) { e.base.x += e.dv.x * dt; e.base.y += e.dv.y * dt; }
-          e.pos.copy(e.base);
-          if (e.kind === 'mine') e.mesh.userData.blink.material.opacity = Math.sin(t * 10) > 0 ? 1 : 0.3;
-          break;
-        case 'skirm': {
-          e.ang += e.w * dt;
-          const a = e.anchor;
-          e.pos.set(a.x + Math.cos(e.ang) * e.rr, a.y + Math.sin(e.ang * 1.3) * e.rr * 0.5, a.z + Math.sin(e.ang) * e.rr * 0.6);
-          const w = e.skirm;
-          if (w && !w.out && Math.random() < dt * 1.2) this.spawnEB(e.pos, tmpV2.subVectors(w.pos, e.pos).normalize(), 55, true);
-          break;
-        }
-        case 'tail': {
-          const w = e.wing;
-          tmpV.set(Math.sin(t * 2.3) * 1.6, 0.6 + Math.cos(t * 1.7) * 0.8, 6.5);
-          e.pos.lerp(tmpV.add(w.pos), Math.min(1, dt * (e.t < 1.2 ? 2 : 5)));
-          if (Math.random() < dt * 2.5) this.spawnEB(e.pos, tmpV2.subVectors(w.pos, e.pos).normalize(), 60, true);
-          break;
-        }
-      }
-      e.mesh.position.copy(e.pos);
-      if (e.kind === 'rock') { e.mesh.rotation.x += e.spin.x * dt; e.mesh.rotation.y += e.spin.y * dt; }
-      else if (e.kind === 'shard') { e.mesh.userData.spin.rotation.z += dt * 4; e.mesh.lookAt(tmpV.set(P.pos.x, P.pos.y, e.pos.z + 50)); }
-      else if (e.kind === 'dart') {
-        const look = e.ai === 'pass' && !e.phase ? tmpV.set(e.pos.x, e.pos.y, e.pos.z - 10) : e.ai === 'tail' ? tmpV.copy(e.wing.pos) : tmpV.set(P.pos.x, P.pos.y, e.pos.z + 30);
-        e.mesh.lookAt(look);
-      } else if (e.kind === 'mine') { e.mesh.rotation.y += dt; e.mesh.rotation.x += dt * 0.7; }
-      if (e.hitT > 0) { e.hitT -= dt; e.mesh.scale.setScalar((e.size || SCALE[e.kind] || 1) * (1 + Math.max(0, e.hitT) * 3)); }
-
-      // tirs ennemis
-      if (e.fire && e.ai !== 'tail' && e.pos.z > -165 && e.pos.z < -22 && P.alive) {
-        const rate = e.fire * (e.ai === 'hover' && e.phase === 1 ? (e.fireMul || 2) : 1);
-        if (Math.random() < rate * dt) this.enemyShoot(e);
-      }
-      // collision avec le joueur
-      if (P.alive && Math.abs(e.pos.z - P.pos.z) < e.r + 1.2 && e.pos.distanceTo(P.pos) < e.r + 0.9) {
-        if (e.kind === 'mine') { this.killEnemy(e, false); this.hurtPlayer(18, 'mine'); }
-        else if (e.kind === 'pod') this.hurtPlayer(15, 'ram');
-        else if (this.hurtPlayer(e.kind === 'rock' ? 15 : 12, 'ram')) this.killEnemy(e, false);
-      }
-      // mines : explosion de proximité
-      if (e.kind === 'mine' && e.alive && e.pos.z > -6 && e.pos.distanceTo(P.pos) < 4.2) { this.killEnemy(e, false); this.hurtPlayer(14, 'mine'); }
-      // sortie de l'écran
-      if ((e.pos.z > 16 || Math.abs(e.pos.x - this.camX) > 150) && e.ai !== 'tail' && !(e.ai === 'pass' && !e.phase)) { e.alive = false; if (e.dangerOf) this.dangerEnd(e, false); }
-    }
-  }
-
-  enemyShoot(e) {
-    let target = this.player.pos;
-    if (e.cargoBias && this.cargos.length && Math.random() < 0.55) {
-      const alive = this.cargos.filter(c => c.alive);
-      if (alive.length) target = pick(alive).m.position;
-    }
-    const lead = target === this.player.pos ? tmpV2.copy(this.player.vel).multiplyScalar(0.35) : tmpV2.set(0, 0, 0);
-    const dir = tmpV.copy(target).add(lead).sub(e.pos).normalize();
-    this.spawnEB(e.pos, dir, 44 + this.mission.id * 4);
-    sfx.enemyShot();
-  }
-
-  spawnEB(pos, dir, speed, cosmetic = false) {
-    const b = this.eb.find(b => !b.on); if (!b) return;
-    b.on = true; b.cosmetic = cosmetic; b.life = 6;
-    b.m.position.copy(pos); b.prev.copy(pos); b.vel.copy(dir).multiplyScalar(speed);
-    b.m.material.color.set(cosmetic ? 0xff3030 : 0xff4fd8);
-    b.m.scale.setScalar(cosmetic ? 1.2 : 2.0);
-    b.m.visible = true;
-  }
-
-  killEnemy(e, byPlayer, by = 'player') {
-    if (!e.alive) return;
-    e.alive = false;
-    const big = e.kind === 'pod' || (e.kind === 'rock' && e.big);
-    this.explosion(e.pos, e.kind === 'rock' ? 0xc0a080 : e.kind === 'dart' ? 0xc04aff : 0xff4fd8, big ? 2 : 1);
-    if (e.kind === 'rock' && e.big) {
-      for (let k = 0; k < 3; k++) {
-        const s = rand(0.9, 1.3);
-        this.addEnemy('rock', e.pos, 'drift', { size: s, hp: 2, r: s * 1.1, score: 50, vz: W * 0.9, dv: new THREE.Vector3(rand(-6, 6), rand(-5, 5), 0), spin: new THREE.Vector3(rand(-2, 2), rand(-2, 2), 0) });
-      }
-    }
-    if (e.dangerOf) this.dangerEnd(e, byPlayer && by === 'player');
-    if (byPlayer && by === 'player') {
-      this.combo++; this.comboT = 2.2;
-      this.stats.maxCombo = Math.max(this.stats.maxCombo, this.combo);
-      const mult = Math.min(8, 1 + Math.floor(this.combo / 6));
-      this.stats.score += e.score * mult; this.stats.kills++;
-      this.chat.killsSince++;
-      if (this.combo === 14 || this.combo === 40) this.chatter(pick(['streak_roc', 'streak_etincelle', 'streak_boulon']), 'streak', 0);
-      else if (this.chat.killsSince > 22 && Math.random() < 0.3) { this.chat.killsSince = 0; this.chatter(pick(['praise_roc', 'praise_etincelle', 'praise_boulon']), 'praise', 25); }
-      // butin
-      const r = Math.random();
-      if (e.kind === 'pod') this.dropPickup(e.pos, this.player.weapon < 3 ? 'laser' : (this.player.shield < 70 ? 'shield' : 'bomb'));
-      else if (e.kind === 'dart' && r < 0.15) this.dropPickup(e.pos, pick(['shield', 'bomb', 'laser']));
-      else if (e.kind === 'shard' && r < 0.035) this.dropPickup(e.pos, pick(['shield', 'shield', 'bomb', 'laser']));
-    } else if (by !== 'player' && WINGMEN.includes(by)) {
-      this.chat.wkills++;
-      if (this.chat.wkills % 7 === 3) this.chatter('wkill_' + by, 'wkill', 18);
+    this.endT = win ? 2.4 : 2.6; this.endSent = false;
+    this.ui.bossBar.classList.remove('show'); this.clearHud();
+    this.beams.forEach(l => { l.on = false; l.m.visible = false; });
+    if (win) {
+      playMusic('win'); this.ship.visible = true;
+      const P = this.player; if (this.view === 'cockpit') P.pos.addScaledVector(P.fwd, 7).addScaledVector(P.up, -1.5);
+      this.camera.quaternion.copy(P.q);
     }
   }
 
   explosion(p, color, size = 1) {
-    this.particles.burst(p, color, 26 * size, 16 * size, 2.2 * size, 0.7);
-    this.particles.burst(p, 0xffe0a0, 14 * size, 9 * size, 3 * size, 0.45);
-    this.particles.burst(p, 0xffffff, 6 * size, 22 * size, 1.4, 0.3);
-    this.blasts.spawn(p, color, size, this.camera);
-    sfx.explode(Math.min(2, size));
-    if (size > 1.5) this.shake = Math.max(this.shake, 0.5 * size);
+    this.particles.burst(p, color, 26 * size, 18 * size, 2.6 * size, 0.7);
+    this.particles.burst(p, 0xffe0a0, 14 * size, 10 * size, 3.4 * size, 0.45);
+    this.particles.burst(p, 0xffffff, 6 * size, 24 * size, 1.6, 0.3);
+    this.blasts.spawn(p, color, size * 1.15, this.camera);
+    const d = p.distanceTo(this.player.pos);
+    if (d < 260) sfx.explode(Math.min(2, size) * (d < 90 ? 1 : 0.5));
+    if (size > 1.5 && d < 120) this.shake = Math.max(this.shake, 0.4 * size);
   }
 
   // ---------------------------------------------------------------- tirs
   updateBullets(dt) {
-    const P = this.player;
+    const P = this.player, boss = this.boss?.entered ? this.boss : null;
     for (const b of this.pb) {
       if (!b.on) continue;
-      b.prev.copy(b.m.position);
-      b.m.position.addScaledVector(b.vel, dt);
-      b.life -= dt;
-      if (b.life <= 0 || b.m.position.z < -260) { b.on = false; b.m.visible = false; continue; }
-      const a = b.prev, c = b.m.position;
-      let hit = false;
+      const c = b.m.position, a = b.prev.copy(c);
+      if (b.homing) {
+        const o = b.homing.o, tp = o.alive ? o.wp || o.pos : null;
+        if (tp) { const s = b.vel.length(); v1.subVectors(tp, c).normalize().multiplyScalar(s); b.vel.lerp(v1, Math.min(1, dt * b.homing.k)).normalize().multiplyScalar(s); v1.copy(c).add(b.vel); b.m.lookAt(v1); }
+      }
+      c.addScaledVector(b.vel, dt); b.life -= dt;
+      if (b.life <= 0) { b.on = false; b.m.visible = false; continue; }
+      const mine = b.owner === 'player'; let hit = false;
       for (const e of this.enemies) {
-        if (!e.alive) continue;
-        if (b.owner !== 'player' && e.ai === 'tail') continue;
-        if (segHit(a, c, e.pos, e.r + 0.3)) {
-          e.hp -= b.dmg; e.hitT = 0.08; hit = true;
-          this.particles.burst(c, b.owner === 'player' ? 0x8ff4ff : WING_COLORS[b.owner], 5, 10, 1, 0.2);
-          if (b.owner === 'player') this.stats.hits++;
-          if (e.hp <= 0) this.killEnemy(e, true, b.owner); else sfx.hit();
+        if (!e.alive || (!mine && e.dangerOf) || b.hitSet?.has(e)) continue;
+        if (segHit(a, c, e.pos, e.r + 0.4)) {
+          e.hp -= b.dmg; e.hitT = 0.08; hit = true; b.hitSet?.add(e);
+          this.particles.burst(c, mine ? 0x8ff4ff : WING_COLORS[b.owner], 5, 10, 1.2, 0.2);
+          if (mine) { this.stats.hits++; this.hitMark = 0.12; }
+          if (e.hp <= 0) this.killEnemy(e, true, b.owner); else if (mine) sfx.hit();
           break;
         }
       }
-      if (!hit && this.boss?.entered) {
-        for (const p of this.boss.parts) {
-          if (!p.alive) continue;
-          if (segHit(a, c, p.wp, p.r)) {
-            hit = true;
-            if (p.core && !this.boss.exposed) { this.particles.burst(c, 0xff80e0, 4, 12, 1, 0.2); break; }
-            if (b.owner === 'player') this.stats.hits++;
-            this.hitPart(p, b.owner === 'player' ? 1 : 0.35);
-            this.particles.burst(c, 0xffffff, 4, 10, 1, 0.2);
-            break;
-          }
-        }
+      if (!hit && boss) for (const p of boss.parts) {
+        if (!p.alive || b.hitSet?.has(p) || !segHit(a, c, p.wp, p.r)) continue;
+        hit = true; b.hitSet?.add(p);
+        if (p.core && !boss.exposed) { this.particles.burst(c, 0xff80e0, 4, 12, 1.4, 0.2); break; }
+        if (mine) { this.stats.hits++; this.hitMark = 0.12; }
+        this.hitPart(p, mine ? b.dmg : 0.3 * this.load.wing);
+        this.particles.burst(c, 0xffffff, 4, 10, 1.2, 0.2); break;
       }
-      if (hit) { b.on = false; b.m.visible = false; }
+      if (!hit && mine) for (const k of this.world.rocks) if (k.on && k.vis === 1 && segHit(a, c, k.pos, k.r * 0.95)) {
+        this.particles.burst(c, 0xc0a080, 4, 9, 1.4, 0.3); this.damageRock(k, b.dmg); b.on = false; b.m.visible = false; break;
+      }
+      if (hit && !b.pierce) { b.on = false; b.m.visible = false; }
     }
     for (const b of this.eb) {
       if (!b.on) continue;
-      b.prev.copy(b.m.position);
-      b.m.position.addScaledVector(b.vel, dt);
-      b.life -= dt;
-      const p = b.m.position;
-      if (b.life <= 0 || p.z > 20 || Math.abs(p.x - this.camX) > 90 || Math.abs(p.y) > 60) { b.on = false; b.m.visible = false; continue; }
+      const p = b.m.position; b.prev.copy(p); p.addScaledVector(b.vel, dt); b.life -= dt;
+      if (b.life <= 0) { b.on = false; b.m.visible = false; continue; }
       if (b.cosmetic) continue;
-      if (P.alive && segHit(b.prev, p, P.pos, P.roll > 0 ? 1.6 : 0.95)) {
-        if (P.roll > 0) { this.particles.burst(p, 0x8ff4ff, 8, 14, 1, 0.25); sfx.hit(); }
-        else this.hurtPlayer(7, 'bullet');
+      if (P.alive && segHit(b.prev, p, P.pos, P.roll > 0 ? 2.6 : 1.25)) {
+        if (P.roll > 0) { this.particles.burst(p, 0x8ff4ff, 8, 14, 1, 0.25); sfx.hit(); this.stats.deflect = (this.stats.deflect || 0) + 1; }
+        else this.hurtPlayer(b.dmg, 'bullet');
         b.on = false; b.m.visible = false; continue;
       }
-      for (const c of this.cargos) {
-        if (c.alive && segHit(b.prev, p, c.m.position, 4.2)) {
-          this.hitCargo(c, 4); b.on = false; b.m.visible = false; break;
-        }
+      for (const a of this.allies) {
+        if (!a.alive) continue;
+        const z = clamp(p.z, a.pos.z - a.half, a.pos.z + a.half);
+        if ((p.x - a.pos.x) ** 2 + (p.y - a.pos.y) ** 2 + (p.z - z) ** 2 < (a.r + 1) ** 2) { this.hitAlly(a, b.dmg * 0.22); b.on = false; b.m.visible = false; break; }
       }
     }
   }
 
-  // ---------------------------------------------------------------- ramassables
+  // ---------------------------------------------------------------- bonus et éclats
   dropPickup(pos, kind) {
     const colors = { shield: 0x38e8ff, laser: 0xff9a3c, bomb: 0xffe060 };
-    const m = M.glowSprite(colors[kind], 3.4);
-    // une seule texture d'icône par type (sinon une texture GPU fuit à chaque bonus)
-    const key = 'icon_' + kind;
+    const m = M.glowSprite(colors[kind], 5);
+    const key = 'icon_' + kind; // une seule texture d'icône par type
     if (!this.cache[key]) {
       const c = document.createElement('canvas'); c.width = c.height = 64;
       const g = c.getContext('2d');
       g.fillStyle = '#fff'; g.font = 'bold 40px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
-      g.fillText({ shield: 'S', laser: 'L', bomb: 'B' }[kind], 32, 34);
+      g.fillText({ shield: 'S', laser: 'L', bomb: 'T' }[kind], 32, 34);
       this.cache[key] = new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), depthWrite: false, transparent: true });
     }
-    const icon = new THREE.Sprite(this.cache[key]);
-    icon.scale.setScalar(0.6); m.add(icon);
+    const icon = new THREE.Sprite(this.cache[key]); icon.scale.setScalar(0.6); m.add(icon);
     m.position.copy(pos); this.scene.add(m);
     this.pickups.push({ m, kind, t: 0 });
+    this.hooks.tip('bonus');
+  }
+  dropGem(pos, n) {
+    if (this.gems.length > 40) { this.stats.gems += n; return; }
+    const m = M.glowSprite(0xff8af0, 2.2); m.add(M.glowSprite(0xffffff, 0.4)); m.position.copy(pos); this.scene.add(m);
+    this.gems.push({ m, n, t: 0, v: new THREE.Vector3(rand(-14, 14), rand(-14, 14), rand(-14, 14)) });
   }
 
   updatePickups(dt) {
     const P = this.player;
+    for (let i = this.gems.length - 1; i >= 0; i--) {
+      const g = this.gems[i], p = g.m.position; g.t += dt;
+      if (g.t < 0.5) p.addScaledVector(g.v, dt);
+      else { const d = p.distanceTo(P.pos); v1.subVectors(P.pos, p).normalize(); p.addScaledVector(v1, Math.min(d, (P.speed + 60 + g.t * 50) * dt)); if (d < 4) { this.stats.gems += g.n; sfx.gem(); this.scene.remove(g.m); this.gems.splice(i, 1); } }
+    }
     for (let i = this.pickups.length - 1; i >= 0; i--) {
-      const k = this.pickups[i];
-      k.t += dt;
-      const p = k.m.position;
-      p.z += W * 0.55 * dt;
+      const k = this.pickups[i], p = k.m.position; k.t += dt;
       const d = p.distanceTo(P.pos);
-      if (d < 9 && P.alive) p.lerp(P.pos, Math.min(1, dt * 6));
-      k.m.scale.setScalar(3.2 + Math.sin(k.t * 8) * 0.5);
-      if (d < 2.4 && P.alive) {
-        if (k.kind === 'shield') { P.shield = Math.min(100, P.shield + 35); this.chatter('pick_shield', 'pick_shield', 40); }
-        if (k.kind === 'laser') { P.weapon = Math.min(3, P.weapon + 1); this.chatter('pick_laser', 'pick_laser', 40); this.hooks.warn(P.weapon === 2 ? 'Lasers jumelés' : 'Lasers en éventail'); }
-        if (k.kind === 'bomb') { P.bombs = Math.min(5, P.bombs + 1); this.chatter('pick_bomb', 'pick_bomb', 40); }
-        sfx.pickup();
-        this.particles.burst(p, 0xffffff, 16, 10, 1.2, 0.35);
+      if (d < 26 && P.alive) { v1.subVectors(P.pos, p).normalize(); p.addScaledVector(v1, Math.min(d, (P.speed + 45) * dt)); }
+      k.m.scale.setScalar(5 + Math.sin(k.t * 8) * 0.7);
+      if (d < 4 && P.alive) {
+        if (k.kind === 'shield') { P.shield = Math.min(P.max, P.shield + 35); this.chatter('pick_shield', 'pick_shield', 40); this.hooks.warn('Bouclier +35'); }
+        if (k.kind === 'laser') { P.tier = Math.min(3, P.tier + 1); this.chatter('pick_laser', 'pick_laser', 40); this.hooks.warn(P.tier === 3 ? 'Puissance de feu maximale' : 'Canons supplémentaires'); }
+        if (k.kind === 'bomb') { P.bombs = Math.min(6, P.bombs + 1); this.chatter('pick_bomb', 'pick_bomb', 40); this.hooks.warn('+1 ' + this.load.secondary.name); }
+        sfx.pickup(); this.particles.burst(p, 0xffffff, 16, 10, 1.2, 0.35);
         this.scene.remove(k.m); this.pickups.splice(i, 1);
-      } else if (p.z > 15) { this.scene.remove(k.m); this.pickups.splice(i, 1); }
+      } else if (k.t > 22) { this.scene.remove(k.m); this.pickups.splice(i, 1); }
+    }
+  }
+
+  // anneaux d'entraînement
+  addRing(p, dir) { const m = M.makeRing(10); m.position.copy(p); m.lookAt(v1.copy(p).add(dir)); this.scene.add(m); this.world.clearSphere(p, 40); const r = { m, pos: m.position, done: false }; this.rings.push(r); return r; }
+  updateRings() {
+    const P = this.player;
+    for (let i = this.rings.length - 1; i >= 0; i--) {
+      const r = this.rings[i];
+      if (r.pos.distanceTo(P.pos) < 11) { r.done = true; sfx.pickup(); this.particles.burst(r.pos, 0x38e8ff, 40, 24, 2, 0.6); this.scene.remove(r.m); this.rings.splice(i, 1); }
     }
   }
 
@@ -939,13 +717,12 @@ export class Game {
   startDanger(who) {
     const w = this.wing.find(w => w.id === who && !w.out);
     if (!w || w.danger || !this.player.alive) return;
-    const e = this.addEnemy('dart', tmpV.copy(w.pos).add(tmpV2.set(rand(-4, 4), 3, 18)), 'tail', { wing: w, hp: 5, score: 500, dangerOf: w });
-    w.danger = { e, t: w.sortie ? 15 : 11 };
+    const e = this.addEnemy('dart', v1.copy(w.pos).addScaledVector(w.dir, -18), 'tailw', { wing: w, hp: 6, score: 500, dangerOf: w });
+    w.danger = { e, t: 20 };
     this.stats.dangers++;
-    this.hooks.radio('danger_' + who, 3);
+    this.hooks.radio('danger_' + who, 3); this.hooks.tip('ailier');
     sfx.alarm();
   }
-
   dangerEnd(e, saved) {
     const w = e.dangerOf; if (!w || !w.danger) return;
     w.danger = null; e.dangerOf = null;
@@ -954,359 +731,130 @@ export class Game {
 
   updateWingmen(dt) {
     const P = this.player;
-    const targets = this.enemies.filter(e => e.alive && e.ai !== 'tail' && e.ai !== 'skirm' && e.pos.z < -18 && e.pos.z > -170);
-    // les ailiers partent régulièrement combattre leur propre groupe d'ennemis
-    this.sortieT -= dt;
-    if (this.sortieT <= 0 && !this.boss && !this.bossDone && P.alive) {
-      this.sortieT = rand(14, 22);
-      const free = this.wing.filter(w => !w.out && !w.danger && !w.sortie);
-      if (free.length && this.wing.filter(w => w.sortie).length < 2) this.startSortie(pick(free));
-    }
     for (const w of this.wing) {
+      if (w.solo) continue;
       if (w.out) {
-        if (w.mesh.visible) {
-          w.pos.y += dt * 10; w.pos.z += dt * 30; w.mesh.position.copy(w.pos); w.mesh.rotation.z += dt * 3;
-          if (Math.random() < 0.7) this.particles.emit(w.pos.x, w.pos.y, w.pos.z, rand(-1, 1), rand(-1, 1), 0, this.col(0x666666), 2.5, 0.8);
-          if (w.pos.z > 20) w.mesh.visible = false;
+        if (w.mesh.visible) { // touché : il décroche en fumant
+          w.outT = (w.outT || 0) + dt; w.pos.addScaledVector(w.vel, dt * 1.4); w.pos.y += dt * 14; w.mesh.position.copy(w.pos); w.mesh.rotateZ(dt * 3);
+          if (Math.random() < 0.7) this.particles.emit(w.pos.x, w.pos.y, w.pos.z, rand(-1, 1), rand(-1, 1), 0, this.col(0x888888), 2.5, 0.9);
+          if (w.outT > 5) { w.mesh.visible = false; w.outT = 0; }
         }
         continue;
       }
-      const s = WING_SLOTS[w.id], t = this.t + w.ph;
-      const danger = !!w.danger;
-      const amp = danger ? 5 : 2;
-      tmpV.set(this.camX + (P.pos.x - this.camX) * 0.45 + s[0] + Math.sin(t * (danger ? 1.6 : 0.7)) * amp, P.pos.y * 0.4 + s[1] + Math.sin(t * (danger ? 2.1 : 0.9)) * amp * 0.6, s[2] + Math.sin(t * 0.5) * 2);
-      if (this.boss?.entered) tmpV.z -= 6;
-      const so = w.sortie;
-      if (so) {
-        so.t += dt;
-        const mine = this.enemies.filter(e => e.alive && e.skirm === w);
-        if (so.phase === 'fight') {
-          // vol en cercle autour du combat
-          tmpV.set(so.a.x + Math.cos(t * 0.9) * 12, so.a.y + Math.sin(t * 1.3) * 5, so.a.z + Math.sin(t * 0.9) * 9);
-          if (!mine.length || so.t > 20 || this.boss) {
-            so.phase = 'back';
-            for (const e of mine) { e.ai = 'fly'; e.base.copy(e.pos); e.vz = W; e.wx = e.wy = 0; }
-            if (!mine.length) this.chatter('back_' + w.id, 'back', 8);
-          } else {
-            w.fcd = (w.fcd ?? 0) - dt;
-            if (w.fcd <= 0) {
-              w.fcd = rand(0.3, 0.6);
-              const e = pick(mine);
-              const d = tmpV2.subVectors(e.pos, w.pos).normalize();
-              d.x += rand(-0.05, 0.05); d.y += rand(-0.05, 0.05); d.normalize();
-              this.spawnPB(tmpV3.copy(w.pos), d, w.id, 1);
-            }
-          }
-        } else if (w.pos.distanceTo(tmpV) < 4) w.sortie = null;
+      const t = this.t + w.ph, dP = w.pos.distanceTo(P.pos);
+      w.think = (w.think || 0) - dt;
+      if (w.tgt && (!w.tgt.alive || dP > 210)) w.tgt = null;
+      if (w.think <= 0) {
+        w.think = rand(0.6, 1.4);
+        if (!w.tgt && !w.danger && dP < 170) {
+          // priorité à ce qui vise un allié, puis au plus proche de l'ailier
+          let best = null, bs = 200;
+          for (const e of this.enemies) { if (!e.alive || e.dangerOf || e.kind === 'mine') continue; const s = e.pos.distanceTo(w.pos) * (e.tgt && !e.tgt.isPlayer ? 0.6 : 1) + e.pos.distanceTo(P.pos) * 0.4 + rand(0, 40); if (s < bs) { bs = s; best = e; } }
+          w.tgt = best;
+          if (best && !w.busy) { w.busy = true; w.busyT = this.t; if (!this.boss) this.chatter('sortie_' + w.id, 'sortie', 24); }
+          else if (!best && w.busy) { w.busy = false; if (this.t - w.busyT > 8) this.chatter('back_' + w.id, 'back', 20); }
+        }
       }
-      const ox = w.pos.x;
-      w.pos.lerp(tmpV, Math.min(1, dt * (so ? 1.1 : 1.8)));
-      const vx = (w.pos.x - ox) / Math.max(dt, 1e-3);
-      w.mesh.position.copy(w.pos);
-      w.mesh.rotation.set(0, so ? Math.atan2(-(tmpV.x - w.pos.x), -(tmpV.z - w.pos.z)) * 0.6 : 0, -vx * 0.06);
-      if (danger) {
+      const g = v1;
+      let max = 74;
+      if (w.danger) {
+        // il zigzague devant le joueur pour lui présenter son poursuivant
+        g.copy(P.pos).addScaledVector(P.fwd, 62).addScaledVector(P.right, Math.sin(t * 1.1) * 26).addScaledVector(P.up, Math.sin(t * 1.7) * 12); max = 88;
         w.danger.t -= dt;
-        if (w.danger.t <= 0) {
-          const e = w.danger.e; w.danger = null; e.dangerOf = null;
-          e.ai = 'pass'; e.phase = 2; e.base.copy(e.pos);
-          this.wingHit(w, 45);
-        }
-      }
-      // tir
+        if (w.danger.t <= 0) { const e = w.danger.e; w.danger = null; e.dangerOf = null; e.ai = 'hunt'; this.wingHit(w, 45); }
+      } else if (w.tgt) {
+        g.copy(w.tgt.pos).addScaledVector(v2.subVectors(w.pos, w.tgt.pos).normalize(), 26);
+        g.x += Math.sin(t * 1.3) * 16; g.y += Math.cos(t * 1.6) * 9; g.z += Math.cos(t * 1.1) * 16;
+      } else if (this.boss?.entered) {
+        const c = this.boss.root.position; g.set(c.x + Math.cos(t * 0.5) * 62, c.y + Math.sin(t * 0.8) * 22, c.z + Math.sin(t * 0.5) * 62);
+      } else { const s = WING_SLOTS[w.id]; g.set(s[0] + Math.sin(t * 0.7) * 3, s[1] + Math.sin(t * 0.9) * 2, s[2]).applyQuaternion(P.q).add(P.pos); max = 130; }
+      v2.subVectors(g, w.pos).multiplyScalar(1.3); if (!w.tgt) v2.addScaledVector(P.vel, 0.9);
+      if (dP > 160) max = 150;
+      this.avoidRocks(w.pos, v2);
+      v2.clampLength(0, max);
+      v3.copy(w.vel); w.vel.lerp(v2, Math.min(1, dt * 2.2)); w.pos.addScaledVector(w.vel, dt);
+      // orientation : vers la cible en combat, sinon dans le sens du vol
+      if (w.tgt) v4.subVectors(w.tgt.pos, w.pos); else if (this.boss?.entered && !w.danger) v4.subVectors(this.boss.root.position, w.pos); else v4.copy(w.vel);
+      if (v4.lengthSq() > 1) { v4.normalize(); const turn = v4.x * w.dir.z - v4.z * w.dir.x; w.dir.lerp(v4, Math.min(1, dt * 4)).normalize(); w.bank += (clamp(turn * 3, -1, 1) - w.bank) * Math.min(1, dt * 4); }
+      w.mesh.position.copy(w.pos); faceDir(w.mesh, w.dir, w.bank);
       w.cd -= dt;
-      if (w.cd <= 0 && targets.length && P.alive && !so) {
-        w.cd = rand(0.45, 1.0);
-        const e = pick(targets);
-        if (e.pos.z < w.pos.z - 6) {
-          const d = tmpV2.subVectors(e.pos, w.pos).normalize();
-          d.x += rand(-0.03, 0.03); d.y += rand(-0.03, 0.03); d.normalize();
-          this.spawnPB(tmpV3.copy(w.pos).add(tmpV.set(0, 0, -2)), d, w.id, 1);
-          sfx.wingLaser();
+      if (w.cd <= 0 && !w.danger && P.alive) {
+        let tp = w.tgt?.pos, tv = w.tgt?.vel;
+        if (!tp && this.boss?.entered) { const ps = this.boss.parts.filter(p => p.alive && (!p.core || this.boss.exposed)); if (ps.length) { tp = pick(ps).wp; tv = this.boss.vel; } }
+        if (tp && tp.distanceTo(w.pos) < 120) {
+          w.cd = rand(0.3, 0.65);
+          v4.copy(tp).addScaledVector(tv, tp.distanceTo(w.pos) / 230).sub(w.pos).normalize();
+          v4.x += rand(-0.045, 0.045); v4.y += rand(-0.045, 0.045); v4.z += rand(-0.045, 0.045); v4.normalize();
+          this.spawnPB(v3.copy(w.pos).addScaledVector(v4, 2), v4, w.id, 0.55 * this.load.wing);
+          if (dP < 90) sfx.wingLaser();
         }
       }
     }
-    this.flicker(this.wing.filter(w => !w.out).map(w => w.mesh));
+    this.flicker(this.wing.filter(w => !w.out).map(w => w.mesh), 1.2);
   }
-
-  startSortie(w) {
-    const side = Math.random() < 0.5 ? -1 : 1;
-    const a = new THREE.Vector3(this.camX + side * rand(28, 48), rand(-3, 8), rand(-115, -70));
-    w.sortie = { a, t: 0, phase: 'fight' };
-    for (let i = 0; i < 4; i++) {
-      this.addEnemy('shard', tmpV.copy(a), 'skirm', { anchor: a, rr: rand(5, 9), ang: rand(0, 6.28), w: rand(0.7, 1.3), fire: 0, hp: 2, score: 150, skirm: w });
+  avoidRocks(pos, v) {
+    for (const k of this.world.rocks) {
+      if (!k.on) continue;
+      const dx = pos.x - k.pos.x, dy = pos.y - k.pos.y, dz = pos.z - k.pos.z, m = k.r + 9, d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 < m * m) { const d = Math.sqrt(d2) || 1, f = (m - d) / d * 9; v.x += dx * f; v.y += dy * f; v.z += dz * f; }
     }
-    this.hooks.radio('sortie_' + w.id, 2);
   }
-
   wingHit(w, n) {
-    w.hp -= n;
-    this.particles.burst(w.pos, 0xffb060, 30, 14, 2, 0.6);
-    sfx.explode(1);
-    if (w.hp <= 0) {
-      w.out = true; w.danger = null; w.sortie = null;
-      this.hooks.radio('out_' + w.id, 3);
-    } else this.hooks.radio('hit_' + w.id, 3);
+    w.hp -= n / this.load.wing;
+    this.particles.burst(w.pos, 0xffb060, 30, 14, 2, 0.6); sfx.explode(1);
+    if (w.hp <= 0) { w.out = true; w.danger = null; w.tgt = null; w.outT = 0; this.hooks.radio('out_' + w.id, 3); }
+    else this.hooks.radio('hit_' + w.id, 3);
   }
 
-  // ---------------------------------------------------------------- convoi
-  updateCargos(dt) {
-    for (const c of this.cargos) {
-      if (!c.alive) continue;
-      this.convoyX += (this.camX - this.convoyX) * Math.min(1, dt * 0.9);
-      c.m.position.set(this.convoyX + c.base.x + Math.sin(this.t * 0.4 + c.ph) * 0.8, c.base.y + Math.sin(this.t * 0.7 + c.ph) * 0.4, c.base.z);
-      c.m.rotation.z = Math.sin(this.t * 0.4 + c.ph) * 0.03;
-      c.m.userData.beacon.material.opacity = (Math.sin(this.t * 4 + c.ph) > 0) ? 1 : 0.2;
-      if (c.hitT > 0) c.hitT -= dt;
-    }
-  }
-
-  hitCargo(c, n) {
-    c.hp -= n; c.hitT = 0.3;
-    this.particles.burst(c.m.position, 0xffb060, 6, 8, 1.5, 0.3);
-    if (this.t > (this.chat.cargoT || 0)) { this.chat.cargoT = this.t + 18; this.hooks.radio('cargo_hit', 2); }
-    if (c.hp <= 0) {
-      c.alive = false;
-      this.explosion(c.m.position, 0xffa040, 3);
-      sfx.big();
-      this.scene.remove(c.m);
-      if (this.cargos.some(k => k.alive)) this.hooks.radio('cargo_lost', 3);
-      else { this.hooks.warn('Convoi détruit'); this.finish(false); this.result.reason = 'convoy'; }
-    }
-  }
-
-  // ---------------------------------------------------------------- boss
-  spawnBoss(kind) {
-    const make = { sentinelle: M.makeSentinelle, croiseur: M.makeCroiseur, reine: M.makeReine }[kind];
-    const b = make();
-    b.kind = kind;
-    b.group.position.set(this.camX, 3, -330); b.cx = this.camX;
-    this.scene.add(b.group);
-    b.parts.forEach(p => { p.alive = true; p.max = p.hp; p.wp = new THREE.Vector3(); });
-    b.maxHp = b.parts.reduce((s, p) => s + p.hp, 0);
-    b.entered = false; b.t = 0; b.atk = 3; b.exposed = false; b.phase = 1; b.queue = [];
-    b.baseZ = kind === 'reine' ? -82 : kind === 'croiseur' ? -66 : -58;
-    this.boss = b;
-    this.reachedBoss = true;
-    playMusic('boss');
-    this.ui.bossName.textContent = b.name;
-    this.ui.bossBar.classList.add('show');
-    this.hooks.warn('Alerte : ' + b.name);
-    sfx.alarm();
-  }
-
-  updateBoss(dt) {
-    const b = this.boss; if (!b || b.dead) { if (b?.dying) this.updateBossDeath(dt); return; }
-    b.t += dt;
-    const g = b.group;
-    if (!b.entered) {
-      g.position.z += (b.baseZ - g.position.z) * Math.min(1, dt * 1.2);
-      if (g.position.z > b.baseZ - 3) b.entered = true;
-    } else {
-      b.cx += (this.camX - b.cx) * Math.min(1, dt * 0.7); // le boss reste face à l'escadrille
-      g.position.x = b.cx + Math.sin(b.t * 0.35) * (b.kind === 'croiseur' ? 4 : 7);
-      g.position.y = 3 + Math.sin(b.t * 0.55) * 2.5;
-      g.position.z = b.baseZ + Math.sin(b.t * 0.3) * 6;
-    }
-    if (b.ring) b.ring.rotation.z += dt * 0.4;
-    if (b.kind === 'reine') g.rotation.z += dt * 0.08 * b.phase;
-    if (b.kind === 'sentinelle') g.rotation.z += dt * 0.2;
-    g.updateMatrixWorld(true);
-    for (const p of b.parts) {
-      if (!p.alive) continue;
-      p.mesh.getWorldPosition(p.wp);
-      if (!p.core) p.mesh.rotation.y += dt * 1.5;
-      if (p.hitT > 0) { p.hitT -= dt; p.mesh.scale.setScalar(1 + p.hitT * 2); }
-    }
-    const core = b.parts[0];
-    core.mesh.rotation.y += dt * 0.5; core.mesh.rotation.x += dt * 0.3;
-    if (core.shield) core.shield.visible = !b.exposed;
-    // phase
-    const others = b.parts.filter(p => !p.core && p.alive).length;
-    if (!b.exposed && others === 0) {
-      b.exposed = true; b.phase = 2;
-      this.hooks.radio({ sentinelle: 'm1_core', croiseur: 'm2_core', reine: 'm3_core' }[b.kind], 3);
-      this.hooks.warn('Cœur exposé !');
-    }
-    if (b.kind === 'reine' && b.exposed && b.phase === 2 && core.hp < core.max * 0.5) { b.phase = 3; this.hooks.radio('m3_reine2', 3); }
-
-    // attaques
-    if (b.entered && this.player.alive) {
-      b.atk -= dt;
-      if (b.atk <= 0) {
-        const list = {
-          sentinelle: ['aimed', 'ring', 'aimed', 'spawn', 'spread'],
-          croiseur: ['spread', 'laser', 'aimedCargo', 'darts', 'ring', 'laser'],
-          reine: ['ring', 'laser', 'spread', 'spawn', 'aimed', 'laser', 'ring2'],
-        }[b.kind];
-        const a = pick(list);
-        this.bossAttack(b, a);
-        const base = { sentinelle: 2.3, croiseur: 2.1, reine: 1.8 }[b.kind];
-        b.atk = base / (b.phase === 1 ? 1 : b.phase === 2 ? 1.3 : 1.65) + rand(0, 0.6);
+  // ---------------------------------------------------------------- alliés à protéger
+  updateAllies(dt) {
+    if (!this.allies.length) return;
+    let n = 0; v1.set(0, 0, 0);
+    for (const a of this.allies) {
+      if (!a.alive) continue;
+      a.pos.addScaledVector(a.vel, dt);
+      if (a.kind === 'cargo') {
+        a.m.rotation.z = Math.sin(this.t * 0.4 + a.ph) * 0.03;
+        a.m.userData.beacon.material.opacity = Math.sin(this.t * 4 + a.ph) > 0 ? 1 : 0.2;
+        for (const k of this.world.rocks) if (k.on && Math.abs(k.pos.x - a.pos.x) < k.r + 14 && Math.abs(k.pos.y - a.pos.y) < k.r + 14 && Math.abs(k.pos.z - a.pos.z) < k.r + 40) k.pos.y += (k.pos.y > a.pos.y ? 20 : -20) * dt;
       }
-      for (let i = b.queue.length - 1; i >= 0; i--) {
-        const q = b.queue[i]; q.t -= dt;
-        if (q.t <= 0) { q.fn(); b.queue.splice(i, 1); }
-      }
+      v1.add(a.pos); n++;
     }
-    this.updateLasers(dt);
-    // barre de vie
-    const hp = b.parts.reduce((s, p) => s + Math.max(0, p.hp), 0);
-    this.ui.bossFill.style.width = (100 * hp / b.maxHp).toFixed(1) + '%';
+    if (n) { v1.multiplyScalar(1 / n); this.center.lerp(v1, Math.min(1, dt)); }
   }
-
-  bossAttack(b, a) {
-    const core = b.parts[0];
-    const src = () => { const alive = b.parts.filter(p => p.alive && !p.core); return alive.length && Math.random() < 0.7 ? pick(alive).wp : core.wp; };
-    const P = this.player;
-    const sp = 40 + this.mission.id * 4;
-    switch (a) {
-      case 'aimed':
-        for (let i = 0; i < 5; i++) b.queue.push({ t: i * 0.13, fn: () => { const s = src(); this.spawnEB(s, tmpV.subVectors(P.pos, s).normalize(), sp + 6); sfx.enemyShot(); } });
-        break;
-      case 'aimedCargo': {
-        const alive = this.cargos.filter(c => c.alive);
-        const tg = alive.length ? pick(alive).m.position : P.pos;
-        for (let i = 0; i < 6; i++) b.queue.push({ t: i * 0.15, fn: () => { const s = src(); this.spawnEB(s, tmpV.subVectors(tg, s).normalize(), sp); sfx.enemyShot(); } });
-        break;
-      }
-      case 'spread': {
-        const s = src().clone();
-        const d = tmpV2.subVectors(P.pos, s).normalize();
-        for (let i = -3; i <= 3; i++) { const v = d.clone(); v.x += i * 0.07; v.normalize(); this.spawnEB(s, v, sp); }
-        sfx.enemyShot();
-        break;
-      }
-      case 'ring': case 'ring2': {
-        // spirale de tirs centrée sur la position actuelle du joueur
-        const rings = a === 'ring2' ? 2 : 1;
-        for (let r = 0; r < rings; r++) b.queue.push({
-          t: r * 0.5, fn: () => {
-            const s = core.wp, n = 20, dz = -s.z + P.pos.z;
-            const cx = P.pos.x, cy = P.pos.y, rot = Math.random() * 6.28;
-            for (let i = 0; i < n; i++) {
-              const an = rot + i * 0.9 + r * 0.45, rad = 2 + (i / n) * 9;
-              const v = tmpV.set(cx + Math.cos(an) * rad - s.x, cy + Math.sin(an) * rad * 0.75 - s.y, dz).normalize();
-              this.spawnEB(s, v, sp * 0.9);
-            }
-            sfx.enemyShot();
-          },
-        });
-        break;
-      }
-      case 'spawn':
-        for (let i = 0; i < 4; i++) {
-          const e = this.addEnemy('shard', core.wp, 'fly', { wx: rand(2, 4), wfx: 1.8, wy: rand(1, 3), wfy: 2, vz: W * 0.8 });
-          e.base.x += rand(-8, 8); e.base.y += rand(-5, 5);
-        }
-        break;
-      case 'darts':
-        this.spawnWave({ pattern: 'darts', n: 2 });
-        break;
-      case 'laser': {
-        const l = this.lasers.find(l => !l.on); if (!l) break;
-        l.on = true; l.t = 0; l.dir = Math.random() < 0.55 ? 'h' : 'v';
-        l.v = l.dir === 'h' ? P.pos.y : P.pos.x;
-        l.m.visible = true;
-        sfx.charge();
-        if (!this.chat.laserTold && this.mission.id === 2) { this.chat.laserTold = true; this.hooks.radio('m2_laser', 3); }
-        break;
-      }
+  hitAlly(a, n) {
+    if (this.outroT >= 0 || !a.alive) return;
+    a.hp -= n; a.hitT = 0.3;
+    if (Math.random() < 0.5) this.particles.burst(a.m.position, 0xffb060, 5, 8, 1.5, 0.3);
+    const v = a.kind === 'vigilant';
+    if (this.t > (this.chat.allyT || 0)) { this.chat.allyT = this.t + 20; this.hooks.radio(v ? 'vig_hit' : 'cargo_hit', 2); }
+    if (a.hp <= 0) {
+      a.alive = false; a.hp = 0;
+      this.explosion(a.m.position, 0xffa040, v ? 5 : 3); sfx.big();
+      if (!v) this.scene.remove(a.m); else a.m.visible = false;
+      if (this.allies.some(k => k.alive)) this.hooks.radio('cargo_lost', 3);
+      else { this.hooks.warn(v ? 'Le Vigilant est perdu' : 'Convoi détruit'); this.finish(false, v ? 'vigilant' : 'convoy'); }
     }
   }
 
-  updateLasers(dt) {
-    const P = this.player;
-    for (const l of this.lasers) {
-      if (!l.on) continue;
-      l.t += dt;
-      const m = l.m;
-      const tele = l.t < 1.25, active = l.t >= 1.25 && l.t < 2.6;
-      const thick = tele ? 0.12 : 1.6 + Math.sin(l.t * 60) * 0.25;
-      const z0 = this.boss ? this.boss.group.position.z : -90;
-      const len = -z0 + 3; // s'arrête juste derrière le joueur : sinon le rayon traverse la caméra et masque l'écran
-      if (l.dir === 'h') { m.scale.set(90, thick, len); m.position.set(this.camX, l.v, z0 + len / 2); }
-      else { m.scale.set(thick, 60, len); m.position.set(l.v, 0, z0 + len / 2); }
-      m.material.color.set(tele ? 0xff3060 : 0xffa0d0);
-      m.material.opacity = tele ? 0.45 + Math.sin(l.t * 30) * 0.3 : 0.85;
-      if (l.t >= 1.25 && !l.fired) { l.fired = true; sfx.beam(); this.shake = Math.max(this.shake, 0.4); }
-      if (active && P.alive) {
-        const d = l.dir === 'h' ? Math.abs(P.pos.y - l.v) : Math.abs(P.pos.x - l.v);
-        if (d < 1.4) this.hurtPlayer(22, 'laser');
-        for (const c of this.cargos) if (c.alive && l.dir === 'v' && Math.abs(c.m.position.x - l.v) < 2.5 && Math.random() < dt * 2) this.hitCargo(c, 6);
-      }
-      if (l.t >= 2.6) { l.on = false; l.fired = false; m.visible = false; }
-    }
-  }
-
-  hitPart(p, n) {
-    if (!p.alive) return;
-    const b = this.boss;
-    if (p.core && !b.exposed) return;
-    p.hp -= n; p.hitT = 0.06;
-    if (p.hp <= 0) {
-      p.alive = false;
-      this.explosion(p.wp, 0xff6ae8, p.core ? 3 : 2);
-      this.stats.score += p.core ? 0 : 2500;
-      if (!p.core) { p.mesh.visible = false; sfx.big(); this.dropPickup(p.wp, this.player.shield < 60 ? 'shield' : 'bomb'); }
-      else this.killBoss();
-    } else if (Math.random() < 0.3) sfx.hit();
-  }
-
-  killBoss() {
-    const b = this.boss;
-    b.dead = true; b.dying = 2.8;
-    this.stats.score += { sentinelle: 15000, croiseur: 20000, reine: 30000 }[b.kind];
-    this.lasers.forEach(l => { l.on = false; l.m.visible = false; });
-    for (const e of this.enemies) if (e.alive && e.kind !== 'rock') this.killEnemy(e, false);
-    for (const bl of this.eb) { bl.on = false; bl.m.visible = false; }
-    this.ui.bossBar.classList.remove('show');
-    this.player.inv = 99;
-  }
-
-  updateBossDeath(dt) {
-    const b = this.boss;
-    b.dying -= dt;
-    b.group.rotation.z += dt * 0.6;
-    b.group.position.y -= dt * 2;
-    if (Math.random() < dt * 14) {
-      const p = b.parts[0].wp.clone().add(tmpV.set(rand(-14, 14), rand(-10, 10), rand(-4, 4)));
-      this.explosion(p, pick([0xff6ae8, 0xffffff, 0xffb060]), rand(1, 2.2));
-    }
-    if (b.dying <= 0) {
-      this.explosion(b.parts[0].wp, 0xffffff, 5);
-      this.particles.burst(b.parts[0].wp, 0xff6ae8, 300, 60, 5, 1.6);
-      sfx.big(); this.shake = 2;
-      this.ui.flash.classList.remove('go'); void this.ui.flash.offsetWidth; this.ui.flash.classList.add('go');
-      this.scene.remove(b.group);
-      this.boss = null;
-      this.bossDone = true; this.outroT = 0;
-    }
-  }
-
-  // ---------------------------------------------------------------- caméra & HUD
+  // ---------------------------------------------------------------- caméra
   updateCamera(dt) {
-    const P = this.player.pos, c = this.camera;
-    if (this.view === 'cockpit') return this.cockpitCamera(dt);
-    const cx = this.camX, tx = cx + (P.x - cx) * 0.55, ty = P.y * 0.5 + 2.6;
-    c.position.x += (tx - c.position.x) * Math.min(1, dt * 5);
-    c.position.y += (ty - c.position.y) * Math.min(1, dt * 5);
-    c.position.z = 13.5;
+    const P = this.player, c = this.camera;
     this.shake = Math.max(0, this.shake - dt * 2.2);
-    const sh = this.shake * this.shake * 0.8;
-    this.camLean += (this.camV - this.camLean) * Math.min(1, dt * 3);
-    c.lookAt(cx + (P.x - cx) * 0.75 + this.camLean * 0.9 + rand(-sh, sh), P.y * 0.62 + 0.8 + rand(-sh, sh), -40);
-    c.rotateZ(-this.camLean * 0.008);
-  }
-
-  cockpitCamera(dt) {
-    const Pl = this.player, P = Pl.pos, c = this.camera;
-    this.shake = Math.max(0, this.shake - dt * 2.2);
-    const sh = this.shake * this.shake * 0.35;
-    this.camLean += (this.camV - this.camLean) * Math.min(1, dt * 3);
-    c.position.set(P.x + rand(-sh, sh), P.y + 0.35 + rand(-sh, sh), 0.2);
-    c.lookAt(P.x + Pl.vel.x * 0.25 + this.camLean * 0.8, P.y + 0.35 + Pl.vel.y * 0.2, -40);
-    const rollA = Pl.roll > 0 ? (1 - Pl.roll / 0.55) * Math.PI * 2 * Pl.rollDir : 0;
-    c.rotateZ(-Pl.vel.x * 0.012 - this.camLean * 0.01 + rollA);
+    const sh = this.shake * this.shake;
+    const fov = this.baseFov + (P.boosting ? 9 : 0);
+    if (Math.abs(c.fov - fov) > 0.05) { c.fov += (fov - c.fov) * Math.min(1, dt * 5); c.updateProjectionMatrix(); }
+    if (this.view === 'cockpit') {
+      eul.set(P.pitch, P.yaw, P.bank * 0.42 + this.rollA * 0.999); c.quaternion.setFromEuler(eul);
+      c.position.copy(P.pos).addScaledVector(P.up, 0.35);
+      this.camQ.copy(P.q);
+    } else {
+      this.camQ.slerp(P.q, Math.min(1, dt * 7));
+      c.quaternion.copy(this.camQ); q1.setFromAxisAngle(v1.set(0, 0, 1), P.bank * 0.18); c.quaternion.multiply(q1);
+      c.position.set(P.ix * 1.8, 3.9 + P.iy * 0.9, 14.5 + (P.boosting ? 2.5 : 0)).applyQuaternion(this.camQ).add(P.pos);
+    }
+    if (sh > 0) { const k = sh * (this.view === 'cockpit' ? 0.012 : 0.02); eul.set(rand(-k, k), rand(-k, k), rand(-k, k)); q1.setFromEuler(eul); c.quaternion.multiply(q1); }
+    c.updateMatrixWorld();
   }
 
   setView(v) {
@@ -1315,78 +863,9 @@ export class Game {
     if (this.state === 'play') this.ship.visible = v !== 'cockpit';
   }
 
-  project(v) {
-    tmpV.copy(v).project(this.camera);
-    return { x: (tmpV.x * 0.5 + 0.5) * this.w, y: (-tmpV.y * 0.5 + 0.5) * this.h, behind: tmpV.z > 1 };
-  }
-
-  setText(key, el, v) { if (this.lastHud[key] !== v) { this.lastHud[key] = v; el.textContent = v; } }
-
-  updateHud(dt) {
-    const u = this.ui, P = this.player, s = this.stats;
-    this.setText('score', u.score, s.score.toLocaleString('fr-FR'));
-    const mult = Math.min(8, 1 + Math.floor(this.combo / 6));
-    this.setText('combo', u.combo, this.combo >= 6 ? `×${mult}  ·  ${this.combo} combo` : '');
-    const sh = Math.max(0, Math.round(P.shield));
-    if (this.lastHud.sh !== sh) { this.lastHud.sh = sh; u.shieldFill.style.width = sh + '%'; u.shield.classList.toggle('low', sh < 30); }
-    this.setText('bombs', u.bombs, '●'.repeat(P.bombs) + '○'.repeat(Math.max(0, 3 - P.bombs)));
-    this.setText('weapon', u.weapon, ['', 'Laser', 'Laser ×2', 'Laser ×4'][P.weapon]);
-    // ailiers
-    this.wing.forEach((w, i) => {
-      const k = `w${i}`, v = w.out ? -1 : Math.round(w.hp) + (w.danger ? 1000 : 0);
-      if (this.lastHud[k] !== v) {
-        this.lastHud[k] = v;
-        const el = u.wings[i];
-        el.classList.toggle('out', w.out); el.classList.toggle('danger', !!w.danger);
-        el.querySelector('i').style.width = (w.out ? 0 : w.hp) + '%';
-      }
-    });
-    // convoi
-    if (this.cargos.length) {
-      this.cargos.forEach((c, i) => {
-        const v = Math.max(0, Math.round(c.hp));
-        if (this.lastHud['c' + i] !== v) { this.lastHud['c' + i] = v; u.cargos[i].style.width = v + '%'; u.cargos[i].parentNode.classList.toggle('dead', !c.alive); }
-      });
-    }
-    // progression
-    const prog = this.boss ? 1 : Math.min(1, this.t / this.mission.bossTime);
-    if (Math.abs((this.lastHud.prog || 0) - prog) > 0.004) { this.lastHud.prog = prog; u.progFill.style.width = (prog * 100).toFixed(1) + '%'; }
-    // réticule
-    const aimFrom = P.pos;
-    this.aimDir(aimFrom);
-    const rp = this.project(tmpV3.multiplyScalar(45).add(aimFrom));
-    u.reticle.style.transform = `translate(${rp.x}px, ${rp.y}px)`;
-    u.reticle.classList.toggle('lock', this.locked);
-    u.reticle.style.display = P.alive ? '' : 'none';
-    // dégâts
-    if (this.dmgFlash > 0) { this.dmgFlash = Math.max(0, this.dmgFlash - dt * 2.5); }
-    u.damage.style.opacity = Math.max(this.dmgFlash * 0.8, P.shield < 25 && P.alive ? 0.25 + Math.sin(this.t * 6) * 0.15 : 0);
-    // marqueurs de danger
-    let html = '';
-    for (const w of this.wing) {
-      if (!w.danger) continue;
-      const p = this.project(w.danger.e.pos);
-      const x = clamp(p.x, 30, this.w - 30), y = clamp(p.y, 90, this.h - 60);
-      html += `<div class="mk" style="transform:translate(${x}px,${y}px)"><b></b><span>${w.id === 'roc' ? 'Roc' : w.id === 'etincelle' ? 'Étincelle' : 'Boulon'} · ${Math.ceil(w.danger.t)} s</span></div>`;
-    }
-    if (html !== this.lastHud.mk) { this.lastHud.mk = html; u.markers.innerHTML = html; }
-    // flèches vers les ennemis hors écran (à poursuivre en virant)
-    let nl = 0, nr = 0;
-    for (const e of this.enemies) {
-      if (!e.alive || e.kind === 'rock' || e.pos.z > -6) continue;
-      const p = this.project(e.pos);
-      if (p.x < 0) nl++; else if (p.x > this.w) nr++;
-    }
-    const off = nl + '|' + nr;
-    if (off !== this.lastHud.off) {
-      this.lastHud.off = off;
-      u.offL.textContent = nl ? `◀ ${nl}` : ''; u.offL.classList.toggle('show', nl > 0);
-      u.offR.textContent = nr ? `${nr} ▶` : ''; u.offR.classList.toggle('show', nr > 0);
-    }
-  }
-
   // ---------------------------------------------------------------- radio
   chatter(id, type, cooldown = 15, force = false) {
+    if (this.mission.solo) return;
     const now = this.t;
     if (!force && this.chat.cd > 0) return;
     if ((this.chat.last[type] || -1e9) + cooldown > now) return;
@@ -1394,3 +873,4 @@ export class Game {
     this.hooks.radio(id, 1);
   }
 }
+Object.assign(Game.prototype, enemiesMixin, bossMixin, hudMixin);
