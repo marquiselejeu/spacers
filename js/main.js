@@ -161,7 +161,7 @@ function openSelect() {
   $('bShop2').textContent = `Atelier · ◆ ${nf(save.credits)}`;
   show('select'); playMusic('menu');
 }
-const LANDSCAPE_ART = new Set([1, 2, 3]); // missions qui ont une illustration assets/briefing/mission<id>.jpg
+const LANDSCAPE_ART = new Set([1, 2, 3, 4, 5]); // missions qui ont une illustration assets/briefing/mission<id>.jpg
 
 let briefRun = 0;
 async function openBriefing(i) {
