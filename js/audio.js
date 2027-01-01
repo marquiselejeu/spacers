@@ -61,6 +61,7 @@ export const sfx = {
   laser(level = 1) {
     if (!ctx || ctx.currentTime - lastLaser < 0.05) return;
     lastLaser = ctx.currentTime;
+    if (level === 4) { osc('sawtooth', 620, 90, 0.26, 0.1); osc('sine', 220, 60, 0.3, 0.14); return; }
     osc('square', 1500 + Math.random() * 200, 260, 0.09, 0.07);
     if (level > 1) osc('sawtooth', 900, 180, 0.1, 0.035);
   },
@@ -83,6 +84,11 @@ export const sfx = {
   alarm() { [0, 0.25].forEach(w => osc('square', 880, 660, 0.18, 0.05, sfxBus, w)); },
   charge() { osc('sawtooth', 80, 600, 1.1, 0.06); },
   beam() { noise(1.3, 0.25, 'bandpass', 400, 1200, sfxBus, 0, 4); osc('sawtooth', 70, 50, 1.3, 0.12); },
+  boost() { noise(0.9, 0.22, 'bandpass', 300, 1800, sfxBus, 0, 1.2); osc('sawtooth', 70, 190, 0.7, 0.07); },
+  gem() { osc('triangle', 1560 + Math.random() * 300, 2100, 0.07, 0.035); },
+  objective() { [523, 659, 784].forEach((f, i) => osc('triangle', f, f, 0.16, 0.09, sfxBus, i * 0.09)); },
+  buy() { [784, 1046, 1568].forEach((f, i) => osc('square', f, f, 0.1, 0.04, sfxBus, i * 0.07)); },
+  nope() { osc('square', 180, 130, 0.18, 0.05); },
   ui() { osc('triangle', 990, 990, 0.05, 0.06); },
   uiGo() { osc('triangle', 660, 1320, 0.2, 0.08); },
   click() { noise(0.06, 0.12, 'highpass', 2500, 2000, sfxBus); osc('square', 1800, 1800, 0.03, 0.03); },
@@ -94,6 +100,8 @@ const TRACKS = {
   menu: { bpm: 96, root: 45, scale: [0, 3, 7, 10], prog: [0, -4, -2, -5], arp: [0, 2, 1, 3, 2, 1, 3, 2], drums: 'soft' },
   m1: { bpm: 128, root: 45, scale: [0, 3, 7, 12], prog: [0, 0, -4, -2], arp: [0, 1, 2, 3, 2, 1, 2, 3], drums: 'run' },
   m2: { bpm: 132, root: 43, scale: [0, 3, 7, 10], prog: [0, -2, -4, -5], arp: [0, 2, 3, 1, 2, 3, 1, 2], drums: 'run' },
+  m4: { bpm: 124, root: 42, scale: [0, 3, 5, 10], prog: [0, -3, -5, -2], arp: [0, 3, 1, 2, 0, 2, 3, 1], drums: 'run' },
+  m5: { bpm: 138, root: 44, scale: [0, 4, 7, 10], prog: [0, -2, -5, -3], arp: [0, 1, 2, 3, 1, 2, 3, 2], drums: 'run' },
   m3: { bpm: 140, root: 41, scale: [0, 3, 6, 10], prog: [0, 1, -2, -4], arp: [0, 3, 1, 2, 3, 2, 1, 0], drums: 'run' },
   boss: { bpm: 150, root: 40, scale: [0, 1, 6, 7], prog: [0, 0, 1, -1], arp: [0, 3, 2, 3, 1, 3, 2, 3], drums: 'boss' },
   win: { bpm: 110, root: 48, scale: [0, 4, 7, 11], prog: [0, 5, -3, 7], arp: [0, 1, 2, 3, 2, 1, 2, 3], drums: 'soft' },

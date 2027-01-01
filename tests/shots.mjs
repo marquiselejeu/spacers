@@ -1,0 +1,27 @@
+// Captures de tous les écrans. node tests/shots.mjs desk|phone [dossier]
+import { open, sleep, installBot } from './lib.mjs';
+const phone = process.argv[2] === 'phone', out = process.argv[3] || '/tmp/shots', tag = process.argv[2] || 'desk';
+const o = phone ? { w: 812, h: 375, touch: true } : { w: 1280, h: 720 };
+const { page, errs, close } = await open({ ...o, save: { credits: 1450, up: { shield: 2, power: 1 }, owned: ['eventail'], camp: 4, best: { 1: { total: 51200, rank: 'A' }, 2: { total: 43100, rank: 'B' } }, tips: {} } });
+await installBot(page);
+const shot = async n => { await page.screenshot({ path: `${out}/${tag}-${n}.png` }); };
+await sleep(700); await shot('1title');
+if (phone) await page.tap('#title'); else await page.click('#title'); await sleep(500); await shot('2menu');
+const ev = f => page.evaluate(f);
+await ev(() => document.getElementById('bShop').click()); await sleep(500); await shot('3shop');
+await ev(() => document.querySelector('[data-t=main]').click()); await sleep(200); await shot('3shop2');
+await ev(() => document.getElementById('sBack').click()); await ev(() => document.getElementById('bHelp').click()); await sleep(300); await shot('4help');
+await ev(() => document.getElementById('hClose').click()); await ev(() => document.getElementById('bPlay').click()); await sleep(300); await shot('5select');
+await ev(() => document.querySelectorAll('.card')[3].click()); await sleep(1500); await shot('6brief');
+const play = async (n, f, secs, wait = 350) => { await ev(f); await page.evaluate(s => bot(s), secs); await sleep(wait); await shot(n); };
+await play('7tuto', () => spacers.tutorial(), 0.5, 900);
+await play('8m1', () => spacers.launch(0), 13, 200);
+await play('9ext', () => { spacers.launch(1); spacers.game.setView('ext'); }, 17.5, 150);
+await play('10nodes', () => { spacers.game.setView('cockpit'); spacers.launch(2); }, 5);
+await play('11vig', () => { spacers.launch(3); }, 13, 200);
+await play('12reine', () => { spacers.launch(4, 3); }, 5, 200);
+await play('13spectre', () => { spacers.launch(2, 2); spacers.game.setView('ext'); }, 9);
+if (phone) await page.tap('#btnPause'); else await page.keyboard.press('Escape'); await sleep(400); await shot('14pause');
+await ev(() => { spacers.launch(0, 4); spacers.game.finish(true); spacers.game.endT = 0; }); await sleep(600); await shot('15debrief');
+console.log(tag, errs.length ? errs.slice(0, 5).join('\n') : 'aucune erreur');
+await close();
